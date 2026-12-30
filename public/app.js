@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { Gait } from './gait.js?v=202612302132';
+import { Gait } from './gait.js?v=202612302141';
 
 const LIGHT_SCALE = 4; // scripts/build_room.py の SCALE と同じ
 // 席と歩けない所は、scripts/build_room.py が書き出す
@@ -658,6 +658,17 @@ function setUsers(list) {
 let audio = null; // 入店のボタンを押したときに作る（操作なしには音を出せない）
 
 /** 発言が届いた合図。高い音を 2 つ、短く続ける。 */
+// スマホは、画面を押した処理の中で一度鳴らさないと、あとから来る音が出ない
+function unlockAudio() {
+  if (!audio || audio.state === 'running') return;
+  audio.resume();
+  const silent = new AudioBufferSourceNode(audio, { buffer: audio.createBuffer(1, 1, audio.sampleRate) });
+  silent.connect(audio.destination);
+  silent.start();
+}
+// 別のアプリから戻ると止まっていることがあるので、触れるたびに起こす
+for (const type of ['pointerdown', 'touchend', 'keydown']) addEventListener(type, unlockAudio, { capture: true, passive: true });
+
 function chime() {
   if (!audio) return;
   audio.resume();
@@ -763,6 +774,7 @@ $('join').onsubmit = (e) => {
   if (!myName || $('join').hidden) return;
   localStorage.setItem('vbchat.name', myName);
   audio ??= new AudioContext();
+  unlockAudio();
   $('join').hidden = true;
   $('panel').hidden = false;
   $('status').textContent = '';
@@ -776,7 +788,7 @@ $('say').onsubmit = (e) => {
 };
 $('leave').onclick = () => send({ type: 'stand' });
 // 生存確認。約 10 秒途絶えると、退店になる
-new Worker('ping.js?v=202612302132').onmessage = () => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); };
+new Worker('ping.js?v=202612302141').onmessage = () => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); };
 
 // ---- 始める ----
 $('join').hidden = true;
