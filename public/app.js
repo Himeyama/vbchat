@@ -18,6 +18,10 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text ?? '' });
 
 // ---- 画面 ----
+const people = new Map(); // 接続の id → 人
+let ws = null, myId = null, myName = '';
+const me = () => people.get(myId);
+
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
@@ -28,12 +32,11 @@ const orbit = { yaw: 0, pitch: 0.34 };
 
 function placeCamera() {
   // 縦長の画面では離れて、4 席が入るようにする
-  const d = Math.min(2.75 * Math.max(1, 1.15 / camera.aspect), 3.9);
+  const d = me()?.seat === null ? 2.5 : Math.min(2.75 * Math.max(1, 1.15 / camera.aspect), 3.9);
   camera.fov = camera.aspect < 0.8 ? 62 : 45;
   camera.position.set(Math.sin(orbit.yaw) * Math.cos(orbit.pitch), Math.sin(orbit.pitch), Math.cos(orbit.yaw) * Math.cos(orbit.pitch))
     .multiplyScalar(d).add(target);
-  camera.position.y = Math.min(camera.position.y, 2.55);
-  camera.position.z = Math.min(camera.position.z, 3.1);
+  camera.position.clamp(new THREE.Vector3(-3.6, 0.3, -4.7), new THREE.Vector3(3.6, 2.55, 3.2)); // 壁の外へ出ない
   camera.lookAt(target);
   camera.updateProjectionMatrix();
 }
@@ -56,12 +59,23 @@ function resize() {
 addEventListener('resize', resize);
 resize();
 
-let drag = null;
-$('view').addEventListener('pointerdown', (e) => { drag = e; $('view').setPointerCapture(e.pointerId); });
-$('view').addEventListener('pointerup', () => { drag = null; });
+let drag = null, dragged = 0;
+$('view').addEventListener('pointerdown', (e) => {
+  drag = e;
+  dragged = 0;
+  document.activeElement?.blur(); // 入力欄を離れて、歩けるようにする
+  $('view').setPointerCapture(e.pointerId);
+});
+$('view').addEventListener('pointerup', (e) => {
+  if (drag && dragged < 8) walkTo(e);
+  drag = null;
+});
+$('view').addEventListener('pointercancel', () => { drag = null; });
 $('view').addEventListener('pointermove', (e) => {
   if (!drag) return;
-  orbit.yaw = THREE.MathUtils.clamp(orbit.yaw - (e.clientX - drag.clientX) * 0.004, -0.5, 0.5);
+  dragged += Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY);
+  orbit.yaw -= (e.clientX - drag.clientX) * 0.004;
+  if (me()?.seat !== null) orbit.yaw = THREE.MathUtils.clamp(orbit.yaw, -0.5, 0.5); // 歩く間はぐるりと回せる
   orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + (e.clientY - drag.clientY) * 0.003, 0.15, 0.75);
   drag = e;
   placeCamera();
@@ -154,17 +168,11 @@ function materials(lightMap) {
     roughnessMap: photo(`${name}_rough`, repeat), ...options,
   });
   // ニス塗り: 木の上に透明な層を重ねる
-  const varnish = { clearcoat: 1, clearcoatRoughness: 0.08, envMapIntensity: 0.7 };
-  // 丸太は木目を縦にする
-  const upright = (options) => {
-    for (const t of [options.map, options.normalMap, options.roughnessMap]) t.rotation = Math.PI / 2;
-    return options;
-  };
+  const varnish = { clearcoat: 1, clearcoatRoughness: 0.16, envMapIntensity: 0.5, normalScale: new THREE.Vector2(0.3, 0.3) };
   const glow = (color, k) => new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(k), side: THREE.DoubleSide });
   return {
     floor: make({ ...wood('dark_wooden_planks', 0.55, { roughness: 0.45, color: '#9a8070' }) }),
     hinoki: make({ ...wood('hinoki_planks', 0.8, { roughness: 0.45, color: '#f0bc80', ...varnish }) }, THREE.MeshPhysicalMaterial),
-    log: make(upright(wood('hinoki_planks', 0.9, { roughness: 0.5, color: '#d89a5c', ...varnish })), THREE.MeshPhysicalMaterial),
     beam: make(wood('dark_wood', 0.8, { roughness: 0.6, color: '#8a6a58' })),
     brick: make(wood('brick_wall_13', 0.7)),
     plaster: make(wood('white_plaster_02', 0.5, { color: '#fff0d6' })),
@@ -172,7 +180,8 @@ function materials(lightMap) {
       sheenColor: new THREE.Color('#c23a52'), envMapIntensity: 0.25 }, THREE.MeshPhysicalMaterial),
     plinth: make({ color: '#1c1815', roughness: 0.5 }),
     brass: make({ color: '#c99a45', metalness: 0.9, roughness: 0.25, envMapIntensity: 2 }),
-    ceramic: make({ color: '#eee8da', roughness: 0.15 }),
+    ceramic: make({ color: '#f1f2f0', roughness: 0.12, envMapIntensity: 0.6 }),
+    coffee: make({ color: '#2a1206', roughness: 0.05 }),
     glow_shade: glow('#ffd08a', 2.2),
     glow_window: new THREE.MeshBasicMaterial({ map: outside() }),
   };
@@ -192,7 +201,7 @@ async function loadRoom() {
 }
 
 // 吊り下げ灯。焼いた面には照りだけ、人には全体が当たる
-for (const [x, y, z, power] of [[0, 1.82, -0.25, 2.2], [-2.5, 1.72, -0.15, 1], [2.5, 1.72, -0.15, 1]]) {
+for (const [x, y, z, power] of [[0, 1.82, -0.25, 2.2], [-2.89, 1.72, -0.15, 1], [2.89, 1.72, -0.15, 1]]) {
   const lamp = new THREE.PointLight('#ffc78a', power, 0, 2);
   lamp.position.set(x, y, z);
   scene.add(lamp);
@@ -202,30 +211,37 @@ front.position.set(0.5, 2, 3);
 scene.add(front, new THREE.HemisphereLight('#ffe8cc', '#4a2a1a', 0.9));
 
 // ---- 人 ----
-const people = SEATS.map((seat, index) => {
+const RADIUS = 0.16;
+const SPEED = 1.3; // m/s
+// 歩けない所 [x0, x1, z0, z1]。scripts/build_room.py の席と壁に合わせる
+const BLOCKS = [
+  [-1.24, 1.24, -0.92, 0.72], [-3.8, -1.97, -2.85, 0.81], [1.97, 3.8, -2.85, 0.81],
+  [-1.55, -0.15, -2.72, -2.05], [0.15, 1.55, -2.72, -2.05], [-0.5, 0.5, -3.83, -3.37],
+];
+const free = (x, z) => x > -3.6 && x < 3.6 && z > -4.65 && z < 3.15
+  && !BLOCKS.some(([a, b, c, d]) => x > a - RADIUS && x < b + RADIUS && z > c - RADIUS && z < d + RADIUS);
+
+const avatarData = fetch('avatar.vrm').then((r) => r.arrayBuffer());
+const avatarLoader = new GLTFLoader();
+avatarLoader.register((parser) => new VRMLoaderPlugin(parser));
+
+function newPerson(user) {
   const root = new THREE.Group();
-  root.position.set(seat.x, 0, seat.z);
-  root.rotation.y = seat.yaw;
-  root.visible = false;
   scene.add(root);
   const tag = el('div', 'tag');
-  tag.style.setProperty('--c', seat.color);
   $('overlay').append(tag);
-  return { index, seat, root, tag, tops: [], vrm: null,head: new THREE.Vector3(seat.x, 1.3, seat.z), user: null, text: '', until: 0 };
-});
-
-async function loadPeople() {
-  const loader = new GLTFLoader();
-  loader.register((parser) => new VRMLoaderPlugin(parser));
-  const data = await (await fetch('avatar.vrm')).arrayBuffer();
-  await Promise.all(people.map(async (p) => {
-    const gltf = await loader.parseAsync(data.slice(0), '');
-    const vrm = gltf.userData.vrm;
+  const p = {
+    id: user.id, name: user.name, seat: user.seat, x: user.x, z: user.z, yaw: user.yaw,
+    root, tag, tops: [], vrm: null, sitY: 0, phase: 0, bubbles: [], head: new THREE.Vector3(user.x, 1.6, user.z),
+  };
+  root.position.set(p.x, 0, p.z);
+  avatarData.then(async (data) => {
+    const vrm = (await avatarLoader.parseAsync(data.slice(0), '')).userData.vrm;
     VRMUtils.rotateVRM0(vrm);
+    if (people.get(p.id) !== p) return VRMUtils.deepDispose(vrm.scene); // 読み込む間に帰った
     p.vrm = vrm;
-    p.root.add(vrm.scene);
-    sit(p);
-    // 上着の材質と元の色を覚えておき、座る人ごとに染め直す
+    root.add(vrm.scene);
+    // 上着の材質と元の色を覚えて、染める
     vrm.scene.traverse((o) => {
       o.frustumCulled = false;
       for (const m of [o.material ?? []].flat()) {
@@ -233,7 +249,20 @@ async function loadPeople() {
       }
     });
     dress(p);
-  }));
+    // 座ったときに、座面の上へ腰が来る高さを測る
+    pose(p, true, 0);
+    p.vrm.update(0);
+    root.updateMatrixWorld(true);
+    p.sitY = 0.57 - vrm.humanoid.getRawBoneNode('hips').getWorldPosition(new THREE.Vector3()).y;
+  });
+  return p;
+}
+
+function removePerson(p) {
+  scene.remove(p.root);
+  if (p.vrm) VRMUtils.deepDispose(p.vrm.scene);
+  p.tag.remove();
+  people.delete(p.id);
 }
 
 /**
@@ -241,9 +270,8 @@ async function loadPeople() {
  * 色は接続ごとに振られる id から決めるので、入店のたびに変わり、どの画面でも同じに見える。
  */
 function dress(p) {
-  if (!p.user) return;
   let hash = 2166136261;
-  for (const ch of p.user.id) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619) >>> 0;
+  for (const ch of p.id) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619) >>> 0;
   const tint = new THREE.Color().setHSL(hash / 2 ** 32, 0.65, 0.8, THREE.SRGBColorSpace);
   p.tag.style.setProperty('--c', `#${tint.getHexString()}`);
   for (const { m, color, shade } of p.tops) {
@@ -252,78 +280,168 @@ function dress(p) {
   }
 }
 
-/** ソファに座らせ、手を机の手前に置く */
-function sit(p) {
+/** 骨の向きを決める。seated でなければ立ち姿で、stride が 0 より大きければ歩く */
+function pose(p, seated, stride) {
   const { humanoid } = p.vrm;
-  // VRM 0 は正規化した骨の X と Z が逆向き
-  const s = p.vrm.meta.metaVersion === '0' ? -1 : 1;
+  const s = p.vrm.meta.metaVersion === '0' ? -1 : 1; // VRM 0 は正規化した骨の X と Z が逆向き
   const turn = (name, x, y = 0, z = 0) => humanoid.getNormalizedBoneNode(name)?.rotation.set(x * s, y, z * s);
   for (const [side, k] of [['left', 1], ['right', -1]]) {
-    turn(`${side}UpperLeg`, -1.5, 0, k * 0.03);
-    turn(`${side}LowerLeg`, 1.45);
-    turn(`${side}UpperArm`, -0.12, 0, -k * 1.32);
-    turn(`${side}LowerArm`, 0, -k * 0.7, 0);
+    const swing = Math.sin(p.phase) * k * stride;
+    turn(`${side}UpperLeg`, seated ? -1.5 : swing * 0.45, 0, seated ? k * 0.03 : 0);
+    turn(`${side}LowerLeg`, seated ? 1.45 : Math.max(0, -Math.cos(p.phase) * k) * 0.9 * stride);
+    turn(`${side}UpperArm`, seated ? -0.12 : -swing * 0.3, 0, -k * 1.32);
+    turn(`${side}LowerArm`, 0, -k * (seated ? 0.7 : 0.15), 0);
   }
-  turn('spine', 0.04);
-  p.vrm.update(0);
-  p.root.updateMatrixWorld(true);
-  const hips = humanoid.getRawBoneNode('hips').getWorldPosition(new THREE.Vector3());
-  p.vrm.scene.position.y += 0.57 - hips.y; // 座面 0.46 m の上に腰を置く
-  p.root.updateMatrixWorld(true);
-  humanoid.getRawBoneNode('head').getWorldPosition(p.head);
+  turn('spine', seated ? 0.04 : 0);
 }
 
-// ---- 頭の上の札 ----
-let ws = null, myId = null, myName = '';
+// ---- 歩く ----
+const keys = new Set();
+let goal = null, sent = '', sentAt = 0;
+const typing = () => document.activeElement?.tagName === 'INPUT';
+const WALK_KEYS = { KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1],
+  KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] };
+
+addEventListener('keydown', (e) => {
+  if (typing()) {
+    if (e.key === 'Escape') document.activeElement.blur();
+  } else if (WALK_KEYS[e.code]) {
+    keys.add(e.code);
+    e.preventDefault();
+  } else if (e.key === 'Enter' && ws && e.target === document.body) {
+    $('text').focus();
+    e.preventDefault();
+  }
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+$('text').addEventListener('focus', () => keys.clear());
+
+/** 床を押した所へ向かう */
+function walkTo(e) {
+  const p = me();
+  if (!p || p.seat !== null) return;
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2), camera);
+  goal = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
+}
+
+function steer(p, dt) {
+  let dx = 0, dz = 0;
+  for (const code of keys) {
+    const [right, ahead] = WALK_KEYS[code];
+    dx += right * Math.cos(orbit.yaw) - ahead * Math.sin(orbit.yaw);
+    dz += -right * Math.sin(orbit.yaw) - ahead * Math.cos(orbit.yaw);
+  }
+  let step = SPEED * dt;
+  if (dx || dz) goal = null;
+  else if (goal) {
+    dx = goal.x - p.x;
+    dz = goal.z - p.z;
+    step = Math.min(step, Math.hypot(dx, dz));
+    if (step < 0.01) goal = null;
+  }
+  const length = Math.hypot(dx, dz);
+  if (length < 1e-3) return;
+  const x = p.x + (dx / length) * step, z = p.z + (dz / length) * step;
+  // 当たったら、壁に沿って滑る
+  if (free(x, z)) { p.x = x; p.z = z; }
+  else if (free(x, p.z)) p.x = x;
+  else if (free(p.x, z)) p.z = z;
+  else goal = null;
+  p.yaw = Math.atan2(dx, dz);
+}
+
+function report(p, now) {
+  const state = [p.x.toFixed(2), p.z.toFixed(2), p.yaw.toFixed(2)].join();
+  if (state === sent || now - sentAt < 100) return;
+  if (send({ type: 'move', x: p.x, z: p.z, yaw: p.yaw })) { sent = state; sentAt = now; }
+}
+
+function animate(p, dt, t) {
+  if (!p.vrm) return;
+  const seated = p.seat !== null;
+  let moved = 0;
+  if (seated) {
+    const seat = SEATS[p.seat];
+    p.root.position.set(seat.x, 0, seat.z);
+    p.root.rotation.y = seat.yaw;
+    p.vrm.scene.position.y = p.sitY;
+  } else {
+    // ほかの人は、届いた位置へなめらかに寄せる
+    const at = p.root.position;
+    const gap = Math.hypot(p.x - at.x, p.z - at.z);
+    const k = p.id === myId || gap > 1.5 ? 1 : Math.min(1, dt * 10);
+    moved = gap > 1.5 ? 0 : gap * k;
+    at.set(at.x + (p.x - at.x) * k, 0, at.z + (p.z - at.z) * k);
+    p.root.rotation.y += Math.atan2(Math.sin(p.yaw - p.root.rotation.y), Math.cos(p.yaw - p.root.rotation.y)) * Math.min(1, dt * 12);
+    p.vrm.scene.position.y = 0;
+  }
+  p.phase += moved * 4.8;
+  const stride = Math.min(1, moved / Math.max(dt, 1e-3) / SPEED);
+  p.stride = THREE.MathUtils.lerp(p.stride ?? 0, stride, Math.min(1, dt * 10));
+  pose(p, seated, p.stride);
+  // 息づかいとまばたき
+  const chest = p.vrm.humanoid.getNormalizedBoneNode('chest');
+  if (chest) chest.rotation.x = Math.sin(t * 1.6 + p.root.position.x * 3) * 0.012;
+  p.vrm.expressionManager?.setValue('blink', (t + p.root.position.x * 3 + 9) % 4.2 < 0.12 ? 1 : 0);
+  p.vrm.update(dt);
+  p.root.updateMatrixWorld(true);
+  p.vrm.humanoid.getRawBoneNode('head').getWorldPosition(p.head);
+}
+
+/** 歩いている間は、自分の後ろから追う */
+function follow(dt) {
+  const p = me();
+  const standing = p && p.seat === null;
+  const goalTarget = standing ? new THREE.Vector3(p.x, 1.35, p.z) : new THREE.Vector3(0, 0.88, -0.1);
+  target.lerp(goalTarget, Math.min(1, dt * 6));
+  if (!standing) orbit.yaw = THREE.MathUtils.lerp(orbit.yaw, THREE.MathUtils.clamp(Math.atan2(Math.sin(orbit.yaw), Math.cos(orbit.yaw)), -0.5, 0.5), Math.min(1, dt * 6));
+  placeCamera();
+}
+
+// ---- 頭の上の名札と吹き出し ----
+const seatTags = SEATS.map((seat, index) => {
+  const tag = el('div', 'tag'), button = el('button', 'sit', 'ここに座る');
+  button.type = 'button';
+  button.onclick = () => { goal = null; send({ type: 'sit', seat: index }); };
+  tag.append(button);
+  $('overlay').append(tag);
+  return { tag, at: new THREE.Vector3(seat.x, 1.05, seat.z) };
+});
 
 function renderTag(p) {
-  const mine = p.user && p.user.id === myId;
-  const parts = [];
-  if (p.text) parts.push(el('div', 'bubble', p.text));
-  if (p.user) parts.push(el('div', 'who', p.user.name + (mine ? '（あなた）' : '')));
-  if (!p.user && ws && !people.some((q) => q.user?.id === myId)) {
-    const button = el('button', 'sit', 'ここに座る');
-    button.type = 'button';
-    button.onclick = () => send({ type: 'sit', seat: p.index });
-    parts.push(button);
-  }
-  if (mine) {
-    p.form ??= sayForm();
-    parts.push(p.form);
-  }
-  const typing = document.activeElement === p.form?.firstChild;
-  p.tag.replaceChildren(...parts);
-  if (typing && mine) p.form.firstChild.focus();
+  p.tag.replaceChildren(...p.bubbles.map((b) => b.node), el('div', 'who', p.name + (p.id === myId ? '（あなた）' : '')));
 }
 
-function sayForm() {
-  const form = el('form', 'say'), input = el('input'), button = el('button', '', '送る');
-  input.maxLength = 140;
-  input.placeholder = 'ここに入力して Enter';
-  input.setAttribute('aria-label', 'メッセージ');
-  input.enterKeyHint = 'send';
-  form.append(input, button);
-  form.onsubmit = (e) => {
-    e.preventDefault();
-    const text = input.value.trim();
-    if (text && send({ type: 'say', text })) input.value = '';
-    input.focus();
-  };
-  return form;
+function place(tag, at, lift) {
+  const v = at.clone();
+  v.y += lift;
+  v.project(camera);
+  tag.hidden = v.z > 1; // カメラの後ろ
+  if (tag.hidden) return;
+  const w = tag.offsetWidth, h = tag.offsetHeight;
+  const x = THREE.MathUtils.clamp((v.x * 0.5 + 0.5) * innerWidth - w / 2, 4, Math.max(4, innerWidth - w - 4));
+  const y = THREE.MathUtils.clamp((0.5 - v.y * 0.5) * innerHeight - h, 4, Math.max(4, innerHeight - h - 4));
+  tag.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
 }
 
 function placeTags() {
-  const v = new THREE.Vector3(), now = Date.now();
-  for (const p of people) {
-    if (p.text && now > p.until) { p.text = ''; renderTag(p); }
-    v.copy(p.head);
-    v.y += p.seat.z < 0 ? 0.44 : 0.24; // 奥の席は、手前の札と重ならないように上げる
-    v.project(camera);
-    const w = p.tag.offsetWidth, h = p.tag.offsetHeight;
-    const x = THREE.MathUtils.clamp((v.x * 0.5 + 0.5) * innerWidth - w / 2, 4, Math.max(4, innerWidth - w - 4));
-    const y = THREE.MathUtils.clamp((0.5 - v.y * 0.5) * innerHeight - h, 4, Math.max(4, innerHeight - h - 4));
-    p.tag.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+  const now = Date.now();
+  for (const p of people.values()) {
+    if (p.bubbles[0]?.until < now) {
+      p.bubbles = p.bubbles.filter((b) => b.until >= now);
+      renderTag(p);
+    }
+    // 奥の席は、手前の札と重ならないように上げる
+    place(p.tag, p.head, p.seat !== null && SEATS[p.seat].z < 0 ? 0.44 : 0.24);
   }
+  const mine = me();
+  seatTags.forEach(({ tag, at }, index) => {
+    const taken = [...people.values()].some((p) => p.seat === index);
+    if (!mine || mine.seat !== null || taken) tag.hidden = true;
+    else place(tag, at, 0);
+  });
 }
 
 // ---- 通信 ----
@@ -333,24 +451,47 @@ function send(message) {
   return true;
 }
 
+/**
+ * **太字**・*斜体*・`コード`・# 見出し を要素にする。
+ * HTML としては解釈せず、文字はすべて文字のまま入れる。
+ */
+function markdown(text) {
+  const inline = (part) => part.split(/(`[^`]+`|\*\*.+?\*\*|\*[^*]+\*)/).filter(Boolean).map((token) => {
+    if (/^`[^`]+`$/.test(token)) return el('code', '', token.slice(1, -1));
+    for (const [tag, n] of [['strong', 2], ['em', 1]]) {
+      const mark = '*'.repeat(n);
+      if (token.length > 2 * n && token.startsWith(mark) && token.endsWith(mark)) {
+        const node = el(tag);
+        node.append(...inline(token.slice(n, -n)));
+        return node;
+      }
+    }
+    return document.createTextNode(token);
+  });
+  const heading = text.match(/^(#{1,3})\s+(.+)$/);
+  const box = el('span', heading ? `h${heading[1].length}` : '');
+  box.append(...inline(heading ? heading[2] : text));
+  return box;
+}
+
 function addLog({ name, text }) {
   const item = el('li');
-  item.append(el('b', '', `${name}: `), text);
+  item.append(el('b', '', `${name}: `), markdown(text));
   $('log').append(item);
   while ($('log').children.length > 100) $('log').firstChild.remove();
   $('log').scrollTop = $('log').scrollHeight;
 }
 
-function setSeats(list) {
-  for (const p of people) {
-    const user = list.find((u) => u.seat === p.index) ?? null;
-    if (user?.id !== p.user?.id) p.text = '';
-    p.user = user;
-    p.root.visible = !!user;
-    dress(p);
+function setUsers(list) {
+  for (const p of [...people.values()]) if (!list.some((u) => u.id === p.id)) removePerson(p);
+  for (const user of list) {
+    let p = people.get(user.id);
+    if (!p) people.set(user.id, (p = newPerson(user)));
+    // 自分の位置は、歩いている手元の値を使う。席を立った直後だけ受け取る
+    if (user.id !== myId || p.seat !== user.seat) Object.assign(p, { seat: user.seat, x: user.x, z: user.z, yaw: user.yaw });
     renderTag(p);
   }
-  $('leave').hidden = !list.some((u) => u.id === myId);
+  $('leave').hidden = me()?.seat == null;
 }
 
 const handlers = {
@@ -358,16 +499,25 @@ const handlers = {
     myId = m.id;
     $('log').replaceChildren();
     m.history.forEach(addLog);
-    setSeats(m.seats);
-    $('status').textContent = m.seats.length >= 4 ? '満席です。空くまで見ていられます' : '';
+    setUsers(m.users);
+    $('status').textContent = '';
+    $('hint').hidden = false;
   },
-  seats: (m) => setSeats(m.seats),
+  users: (m) => setUsers(m.users),
+  move: (m) => {
+    const p = people.get(m.id);
+    if (p && m.id !== myId) Object.assign(p, { x: m.x, z: m.z, yaw: m.yaw });
+  },
   say: (m) => {
     addLog(m);
-    const p = people.find((q) => q.user?.id === m.id);
+    const p = people.get(m.id);
     if (!p) return;
-    p.text = m.text;
-    p.until = Date.now() + 8000 + m.text.length * 100;
+    // 続けて話すと、吹き出しを下に足していく
+    const node = el('div', 'bubble');
+    node.append(markdown(m.text));
+    p.bubbles.push({ node, until: Date.now() + 8000 + m.text.length * 100 });
+    p.bubbles.sort((a, b) => a.until - b.until);
+    p.bubbles.splice(0, p.bubbles.length - 4);
     renderTag(p);
   },
 };
@@ -375,19 +525,39 @@ const handlers = {
 const room = (new URLSearchParams(location.search).get('room') ?? 'main').replace(/[^\w-]/g, '').slice(0, 32) || 'main';
 let retry = 1000;
 
+/** 入店前の画面に戻す */
+function goOut(message) {
+  ws = null;
+  myId = null;
+  setUsers([]);
+  $('log').replaceChildren();
+  $('panel').hidden = $('hint').hidden = true;
+  $('join').hidden = false;
+  $('status').textContent = message;
+}
+
 function connect() {
   const url = new URL(`api/room/${room}`, location.href);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   url.searchParams.set('name', myName);
-  const seat = people.find((p) => p.user && p.user.id === myId)?.index;
+  const last = me() && { seat: me().seat, x: me().x, z: me().z, yaw: me().yaw };
   ws = new WebSocket(url);
-  ws.onopen = () => {
-    retry = 1000;
-    if (seat !== undefined) send({ type: 'sit', seat });
-  };
+  ws.onopen = () => { retry = 1000; };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
+    if (m.type === 'full' || m.type === 'kicked') {
+      ws.onclose = null; // つなぎ直さない
+      return goOut(m.type === 'full' ? '満員です。席が空いてから入店してください' : '満員のため、退店になりました');
+    }
     handlers[m.type]?.(m);
+    // つなぎ直したら、元の席か場所に戻る
+    if (m.type === 'hello' && last) {
+      if (last.seat !== null) send({ type: 'sit', seat: last.seat });
+      else {
+        Object.assign(me(), last);
+        send({ type: 'move', ...last });
+      }
+    }
   };
   ws.onclose = () => {
     $('status').textContent = '接続が切れました。つなぎ直しています…';
@@ -404,38 +574,44 @@ $('join').onsubmit = (e) => {
   localStorage.setItem('vbchat.name', myName);
   $('join').hidden = true;
   $('panel').hidden = false;
+  $('status').textContent = '';
   connect();
+};
+$('say').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('text').value.trim();
+  if (text && send({ type: 'say', text })) $('text').value = '';
+  $('text').focus();
 };
 $('leave').onclick = () => send({ type: 'stand' });
 
 // ---- 始める ----
-await Promise.all([loadRoom(), loadPeople()]);
+$('join').hidden = true;
+await Promise.all([loadRoom(), avatarData]);
 // テーブルや金具に映り込む景色を、部屋そのものから作る
 await new Promise((done) => {
   THREE.DefaultLoadingManager.onLoad = done;
   setTimeout(done, 4000);
 });
 const pmrem = new THREE.PMREMGenerator(renderer);
-for (const p of people) p.root.visible = false;
 scene.position.y = -1.2; // 映り込みは、机の上の高さから見る
 scene.updateMatrixWorld(true);
 scene.environment = pmrem.fromScene(scene, 0, 0.1, 20).texture;
 scene.position.y = 0;
 pmrem.dispose();
-setSeats(people.map((p) => p.user).filter(Boolean));
+$('join').hidden = false;
 $('status').textContent = '';
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime;
-  for (const p of people) {
-    if (!p.root.visible || !p.vrm) continue;
-    // 息づかいとまばたき
-    const chest = p.vrm.humanoid.getNormalizedBoneNode('chest');
-    if (chest) chest.rotation.x = Math.sin(t * 1.6 + p.index * 2) * 0.012;
-    p.vrm.expressionManager?.setValue('blink', (t + p.index * 1.3) % 4.2 < 0.12 ? 1 : 0);
-    p.vrm.update(dt);
+  const mine = me();
+  if (mine && mine.seat === null) {
+    steer(mine, dt);
+    report(mine, performance.now());
   }
+  for (const p of people.values()) animate(p, dt, t);
+  follow(dt);
   composer.render();
   placeTags();
 });

@@ -2,8 +2,10 @@
 import { DurableObject } from 'cloudflare:workers';
 
 const SEATS = 4;
-const MAX_CONNECTIONS = 20;
+const MAX_PEOPLE = 4; // 4 人席なので、5 人目は入れない
 const HISTORY = 30;
+const KEEP = 500; // 部屋ごとに残す発言の数
+const VIP = 'ひかり'; // 満員でも入れて、追い出されない名前
 // 改行や制御文字、文字の向きを変える符号を除く
 const clean = (value, max) =>
   [...String(value ?? '').replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, ' ').trim()].slice(0, max).join('');
@@ -27,25 +29,46 @@ export class Room extends DurableObject {
     const room = url.pathname.split('/').pop();
     const name = clean(url.searchParams.get('name'), 16);
     if (!name) return new Response('name required', { status: 400 });
-    if (this.ctx.getWebSockets().length >= MAX_CONNECTIONS) return new Response('Room is full', { status: 503 });
-
     const { results } = await this.env.DB
       .prepare('SELECT name, text, created_at FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?')
       .bind(room, HISTORY).all();
     const [client, server] = Object.values(new WebSocketPair());
+    // ここから受け付けまで await を挟まないので、同時に来ても 4 人を超えない
+    if (this.users().length >= MAX_PEOPLE && !(name === VIP && this.evict())) {
+      server.accept();
+      server.send(JSON.stringify({ type: 'full' }));
+      server.close(4001, 'full');
+      return new Response(null, { status: 101, webSocket: client });
+    }
     this.ctx.acceptWebSocket(server);
-    const user = { id: crypto.randomUUID(), name, room, seat: null, last: 0 };
+    const user = {
+      id: crypto.randomUUID(), name, room, seat: null, last: 0, joined: Date.now(),
+      x: Math.random() * 2.4 - 1.2, z: 1.7, yaw: Math.PI, // 手前の通路に、席を向いて立つ
+    };
     server.serializeAttachment(user);
-    server.send(JSON.stringify({ type: 'hello', id: user.id, seats: this.seats(), history: results.reverse() }));
+    server.send(JSON.stringify({ type: 'hello', id: user.id, users: this.users(), history: results.reverse() }));
+    this.broadcast({ type: 'users', users: this.users() }, server);
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  seats(except) {
+  /** いちばん長くいる人（VIP を除く）に帰ってもらう。相手がいなければ false */
+  evict() {
+    const [oldest] = this.ctx.getWebSockets()
+      .filter((ws) => ws.readyState === WebSocket.READY_STATE_OPEN)
+      .map((ws) => ({ ws, user: ws.deserializeAttachment() }))
+      .filter(({ user }) => user.name !== VIP)
+      .sort((a, b) => a.user.joined - b.user.joined);
+    if (!oldest) return false;
+    oldest.ws.send(JSON.stringify({ type: 'kicked' }));
+    oldest.ws.close(4002, 'kicked');
+    return true;
+  }
+
+  users(except) {
     return this.ctx.getWebSockets()
-      .filter((ws) => ws !== except)
+      .filter((ws) => ws !== except && ws.readyState === WebSocket.READY_STATE_OPEN)
       .map((ws) => ws.deserializeAttachment())
-      .filter((u) => u.seat !== null)
-      .map(({ id, name, seat }) => ({ id, name, seat }));
+      .map(({ id, name, seat, x, z, yaw }) => ({ id, name, seat, x, z, yaw }));
   }
 
   broadcast(message, except) {
@@ -60,30 +83,42 @@ export class Room extends DurableObject {
     if (typeof raw !== 'string' || raw.length > 2000) return;
     let message;
     try { message = JSON.parse(raw); } catch { return; }
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) return; // 退店させた相手の発言は受けない
     const user = ws.deserializeAttachment();
 
     if (message?.type === 'sit') {
       const seat = message.seat;
       if (!Number.isInteger(seat) || seat < 0 || seat >= SEATS) return;
-      if (this.seats(ws).some((u) => u.seat === seat)) return;
+      if (this.users(ws).some((u) => u.seat === seat)) return;
       ws.serializeAttachment({ ...user, seat });
-      this.broadcast({ type: 'seats', seats: this.seats() });
+      this.broadcast({ type: 'users', users: this.users() });
     } else if (message?.type === 'stand') {
-      ws.serializeAttachment({ ...user, seat: null });
-      this.broadcast({ type: 'seats', seats: this.seats() });
+      if (user.seat === null) return;
+      // 座っていた側の、席の手前に立つ
+      ws.serializeAttachment({ ...user, seat: null, x: user.seat < 2 ? -0.55 : 0.55, z: 1.15, yaw: 0 });
+      this.broadcast({ type: 'users', users: this.users() });
+    } else if (message?.type === 'move') {
+      const { x, z, yaw } = message;
+      if (user.seat !== null || ![x, z, yaw].every(Number.isFinite)) return;
+      const to = { x: Math.max(-3.6, Math.min(3.6, x)), z: Math.max(-4.65, Math.min(3.15, z)), yaw };
+      ws.serializeAttachment({ ...user, ...to });
+      this.broadcast({ type: 'move', id: user.id, ...to }, ws);
     } else if (message?.type === 'say') {
       const text = clean(message.text, 140);
       const now = Date.now();
-      if (!text || user.seat === null || now - user.last < 700) return;
+      if (!text || now - user.last < 300) return;
       ws.serializeAttachment({ ...user, last: now });
       await this.env.DB.prepare('INSERT INTO messages (room, name, text, created_at) VALUES (?, ?, ?, ?)')
         .bind(user.room, user.name, text, now).run();
+      await this.env.DB
+        .prepare('DELETE FROM messages WHERE room = ?1 AND id <= (SELECT id FROM messages WHERE room = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)')
+        .bind(user.room, KEEP).run();
       this.broadcast({ type: 'say', id: user.id, name: user.name, text, created_at: now });
     }
   }
 
   webSocketClose(ws) {
-    this.broadcast({ type: 'seats', seats: this.seats(ws) }, ws);
+    this.broadcast({ type: 'users', users: this.users(ws) }, ws);
   }
 
   webSocketError(ws) {

@@ -28,13 +28,13 @@ MATERIALS = {
     "floor": ((0.09, 0.045, 0.025), 0),
     "moquette": ((0.22, 0.015, 0.025), 0),
     "hinoki": ((0.55, 0.30, 0.12), 0),
-    "log": ((0.45, 0.22, 0.08), 0),
     "beam": ((0.07, 0.03, 0.015), 0),
     "brick": ((0.25, 0.10, 0.06), 0),
     "plaster": ((0.75, 0.68, 0.55), 0),
     "plinth": ((0.04, 0.035, 0.03), 0),
     "brass": ((0.6, 0.42, 0.15), 0),
     "ceramic": ((0.8, 0.78, 0.72), 0),
+    "coffee": ((0.04, 0.015, 0.005), 0),
     "glow_shade": ((1.0, 0.78, 0.45), 5.0),
     "glow_window": ((0.85, 0.92, 1.0), 2.2),
 }
@@ -77,7 +77,11 @@ def box(mat, center, size, bevel=0.0, rot=None, segments=3):
     if rot:
         bmesh.ops.rotate(bm, matrix=Matrix.Rotation(rot[1], 3, rot[0]), verts=bm.verts)
     bmesh.ops.translate(bm, vec=center, verts=bm.verts)
-    return add(bm, mat, mat, smooth=bevel > 0)
+    obj = add(bm, mat, mat, smooth=bevel > 0)
+    for p in obj.data.polygons:  # 平らな面まで丸めると、映り込みが歪む
+        if max(abs(c) for c in p.normal) > 0.999:
+            p.use_smooth = False
+    return obj
 
 
 def cylinder(mat, center, r1, r2, height, segments=24, caps=True, bevel=0.0):
@@ -108,26 +112,59 @@ def sofa(x, y, side, length=1.42):
 
 
 def table(x, y, width=0.66, length=1.24):
-    """耳付きの一枚板。長い辺をわずかに波打たせる。"""
-    bm = bmesh.new()
-    n = 24
-    pts = []
-    for s in (1, -1):
-        for i in range(n + 1):
-            t = i / n if s == 1 else 1 - i / n
-            yy = -length / 2 + length * t
-            w = width / 2 + 0.012 * math.sin(t * 9 + s) + 0.006 * math.sin(t * 23 + 2 * s)
-            pts.append((s * w, yy))
-    verts = [bm.verts.new((x + px, y + py, 0.665)) for px, py in pts]
-    face = bm.faces.new(verts)
-    ext = bmesh.ops.extrude_face_region(bm, geom=[face])
-    bmesh.ops.translate(bm, vec=(0, 0, 0.055), verts=[v for v in ext["geom"] if isinstance(v, bmesh.types.BMVert)])
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    rim = [e for e in bm.edges if len(e.link_faces) == 2 and e.calc_face_angle() > 1.0]
-    bmesh.ops.bevel(bm, geom=rim, offset=0.012, segments=3, affect="EDGES")
-    add(bm, "table", "hinoki", smooth=True)
+    """まっすぐな天板の机。"""
+    box("hinoki", (x, y, 0.6925), (width, length, 0.055), 0.012)
     box("hinoki", (x, y + 0.1, 0.35), (0.14, 0.14, 0.64), 0.012)
     box("plinth", (x, y + 0.1, 0.02), (0.42, 0.5, 0.04), 0.01)
+
+
+def lathe(mat, x, y, profile, segments=48):
+    """(半径, 高さ) の並びを軸のまわりに回す。"""
+    bm = bmesh.new()
+    rings = [[bm.verts.new((x + r * math.cos(a), y + r * math.sin(a), z))
+              for a in (i * math.tau / segments for i in range(segments))] for r, z in profile]
+    for low, high in zip(rings, rings[1:]):
+        for i in range(segments):
+            j = (i + 1) % segments
+            bm.faces.new((low[i], low[j], high[j], high[i]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return add(bm, mat, mat, smooth=True)
+
+
+def tube(mat, points, radius, sides=12):
+    """点の並びに沿った管。点は X-Z の面に置く。"""
+    bm = bmesh.new()
+    rings = []
+    for i, p in enumerate(points):
+        t = (Vector(points[min(i + 1, len(points) - 1)]) - Vector(points[max(i - 1, 0)])).normalized()
+        u = Vector((0, 1, 0))
+        v = t.cross(u)
+        rings.append([bm.verts.new(Vector(p) + (u * math.cos(a) * 1.25 + v * math.sin(a)) * radius)
+                      for a in (k * math.tau / sides for k in range(sides))])
+    for low, high in zip(rings, rings[1:]):
+        for i in range(sides):
+            j = (i + 1) % sides
+            bm.faces.new((low[i], low[j], high[j], high[i]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return add(bm, mat, mat, smooth=True)
+
+
+def cup(x, y, side):
+    """脚の付いた厚手のマグと受け皿。side は取っ手の向き（-1: 左、1: 右）。"""
+    z = 0.72
+    lathe("ceramic", x, y, [  # 受け皿
+        (0.001, z + 0.004), (0.040, z + 0.004), (0.043, z), (0.050, z), (0.074, z + 0.013), (0.0775, z + 0.017),
+        (0.076, z + 0.0195), (0.072, z + 0.018), (0.055, z + 0.0095), (0.038, z + 0.008), (0.036, z + 0.0095),
+        (0.001, z + 0.0095)])
+    b = z + 0.0095
+    lathe("ceramic", x, y, [  # 外側、縁、内側
+        (0.001, b), (0.031, b), (0.0335, b + 0.003), (0.0335, b + 0.013), (0.030, b + 0.018), (0.0325, b + 0.024),
+        (0.0355, b + 0.032), (0.0365, b + 0.080), (0.0385, b + 0.083), (0.0385, b + 0.089), (0.0365, b + 0.0915),
+        (0.0335, b + 0.0915), (0.0318, b + 0.089), (0.0305, b + 0.040), (0.026, b + 0.030), (0.001, b + 0.029)])
+    lathe("coffee", x, y, [(0.0312, b + 0.075), (0.001, b + 0.075)])
+    arc = [(x + side * (0.034 + 0.027 * math.cos(a)), y, b + 0.054 + 0.025 * math.sin(a))
+           for a in (math.radians(-90 + i * 12) for i in range(16))]
+    tube("ceramic", arc, 0.0052)
 
 
 def pendant(x, y, z, power=14):
@@ -165,21 +202,21 @@ def window(x, y, side):
 
 
 # 床・壁・天井
-box("floor", (0, 0.8, -0.05), (7.4, 8.2, 0.1))
+box("floor", (0, 0.8, -0.05), (8.0, 8.2, 0.1))
 for s in (-1, 1):
-    box("plaster", (s * 3.55, 0.8, 1.5), (0.1, 8.2, 3.0))
-    box("hinoki", (s * 3.48, 0.8, 0.5), (0.05, 8.2, 1.0))
-    box("beam", (s * 3.45, 0.8, 1.02), (0.08, 8.2, 0.07), 0.008)
+    box("plaster", (s * 3.85, 0.8, 1.5), (0.1, 8.2, 3.0))
+    box("hinoki", (s * 3.78, 0.8, 0.5), (0.05, 8.2, 1.0))
+    box("beam", (s * 3.75, 0.8, 1.02), (0.08, 8.2, 0.07), 0.008)
     for y in (-0.2, 2.2):
-        window(s * 3.47, y, s)
+        window(s * 3.77, y, s)
     for y in (-1.6, 1.0, 3.6):
-        box("beam", (s * 3.44, y, 1.5), (0.12, 0.14, 3.0), 0.01)
-box("plaster", (0, 4.85, 1.5), (7.2, 0.1, 3.0))
-box("hinoki", (0, 4.78, 0.5), (7.2, 0.05, 1.0))
-box("plaster", (0, -3.3, 1.5), (7.2, 0.1, 3.0))
-box("plaster", (0, 0.8, 3.05), (7.2, 8.2, 0.1))
+        box("beam", (s * 3.74, y, 1.5), (0.12, 0.14, 3.0), 0.01)
+box("plaster", (0, 4.85, 1.5), (7.8, 0.1, 3.0))
+box("hinoki", (0, 4.78, 0.5), (7.8, 0.05, 1.0))
+box("plaster", (0, -3.3, 1.5), (7.8, 0.1, 3.0))
+box("plaster", (0, 0.8, 3.05), (7.8, 8.2, 0.1))
 for y in (-1.6, 1.0, 3.6):
-    box("beam", (0, y, 2.84), (7.0, 0.18, 0.24), 0.012)
+    box("beam", (0, y, 2.84), (7.6, 0.18, 0.24), 0.012)
 for x in (-1.75, 0, 1.75):
     box("beam", (x, 0.8, 2.96), (0.13, 8.0, 0.12), 0.01)
 # 奥のれんがの柱と、その左右の窓
@@ -196,32 +233,33 @@ for x in (-2.0, 2.0):
 for s in (-1, 1):
     sofa(s * 0.76, 0.0, s)
 table(0.0, 0.05)
-# 席の奥の丸太の仕切り
-for i in range(13):
-    x = -1.26 + i * 0.21
-    h = 1.14 + (0.06 if i in (0, 12) else random.uniform(-0.015, 0.015))
-    cylinder("log", (x, 0.86, h / 2), 0.104, 0.098, h, 28, bevel=0.012)
+# 席の奥の壁。縦張りの板に、笠木と柱と幅木
+box("hinoki", (0, 0.86, 0.66), (2.62, 0.08, 1.32))
+for i in range(17):
+    box("hinoki", (-1.2 + i * 0.15, 0.81, 0.66), (0.142, 0.022, 1.2), 0.005)
+box("beam", (0, 0.84, 1.345), (2.74, 0.15, 0.055), 0.012)
+box("beam", (0, 0.8, 0.06), (2.62, 0.03, 0.12), 0.005)
+for x in (-1.31, 1.31):
+    box("beam", (x, 0.85, 0.69), (0.09, 0.13, 1.38), 0.012)
 # 卓上の小物
 cylinder("ceramic", (-0.1, 0.5, 0.775), 0.032, 0.036, 0.11, bevel=0.006)
 cylinder("plinth", (-0.1, 0.5, 0.838), 0.02, 0.016, 0.02)
 box("plinth", (0.09, 0.58, 0.85), (0.19, 0.025, 0.26), 0.004)
 box("ceramic", (0.08, 0.5, 0.755), (0.11, 0.05, 0.07), 0.006)
-for x, y in ((-0.17, 0.24), (0.17, 0.24), (-0.17, -0.3), (0.17, -0.3)):  # ソーサーとカップ
-    cylinder("ceramic", (x, y, 0.727), 0.068, 0.072, 0.012, 32, bevel=0.003)
-    cylinder("ceramic", (x, y, 0.772), 0.032, 0.042, 0.078, 32, caps=False)
-    cylinder("beam", (x, y, 0.795), 0.038, 0.038, 0.004, 32)
+for x, y in ((-0.17, 0.24), (0.17, 0.24), (-0.17, -0.3), (0.17, -0.3)):
+    cup(x, y, 1 if x > 0 else -1)
 
 # まわりの席
 for s in (-1, 1):
     for y in (0.15, 2.1):
-        sofa(s * 1.95, y, -s, 1.3)
-        sofa(s * 3.12, y, s, 1.3)
-        table(s * 2.54, y, 0.58, 1.0)
-        box("hinoki", (s * 1.55, y, 0.53), (0.05, 1.36, 1.06), 0.008)
-        box("beam", (s * 1.55, y, 1.08), (0.09, 1.4, 0.05), 0.012)
+        sofa(s * 2.49, y, -s, 1.3)  # 背もたれの裏が仕切りの内側に収まる位置
+        sofa(s * 3.28, y, s, 1.3)  # 背もたれの裏が腰板の内側に収まる位置
+        table(s * 2.89, y, 0.5, 1.0)
+        box("hinoki", (s * 2.0, y, 0.53), (0.05, 1.36, 1.06), 0.008)
+        box("beam", (s * 2.0, y, 1.08), (0.09, 1.4, 0.05), 0.012)
     for y in (1.22, -0.78):
-        box("hinoki", (s * 2.55, y, 0.6), (2.0, 0.06, 1.2), 0.008)
-        box("beam", (s * 2.55, y, 1.22), (2.02, 0.1, 0.05), 0.012)
+        box("hinoki", (s * 2.89, y, 0.6), (1.82, 0.06, 1.2), 0.008)
+        box("beam", (s * 2.89, y, 1.22), (1.84, 0.1, 0.05), 0.012)
 for x in (-0.85, 0.85):  # 奥の背中合わせの席
     box("moquette", (x, 2.55, 0.62), (1.4, 0.16, 0.8), 0.06)
     box("moquette", (x, 2.3, 0.34), (1.4, 0.5, 0.2), 0.05)
@@ -229,7 +267,7 @@ for x in (-0.85, 0.85):  # 奥の背中合わせの席
     box("hinoki", (x, 2.68, 0.55), (1.5, 0.05, 1.1), 0.008)
 
 pendant(0.0, 0.25, 1.95, 22)
-for x, y in ((-2.5, 0.15), (2.5, 0.15), (-2.5, 2.1), (2.5, 2.1)):
+for x, y in ((-2.89, 0.15), (2.89, 0.15), (-2.89, 2.1), (2.89, 2.1)):
     pendant(x, y, 1.85)
 pendant(-1.0, 3.0, 2.05)
 pendant(1.0, 3.0, 2.05)
@@ -242,22 +280,12 @@ scene.world = world
 # 貼る絵の UV（1 = 1 m の箱型の投影。丸太は筒型）
 for obj in [o for o in scene.collection.objects if o.type == "MESH"]:
     uv = obj.data.uv_layers.new(name="map")
-    log = obj.data.materials[0].name == "log"
-    mid = sum((v.co for v in obj.data.vertices), Vector()) / len(obj.data.vertices)
     for poly in obj.data.polygons:
         n = poly.normal
         axis = max(range(3), key=lambda i: abs(n[i]))
-        angles = []
         for li in poly.loop_indices:
             p = obj.data.vertices[obj.data.loops[li].vertex_index].co
-            if log and abs(n.z) < 0.7:
-                a = math.atan2(p.y - mid.y, p.x - mid.x)
-                if angles and abs(a - angles[0]) > math.pi:
-                    a += math.copysign(math.tau, angles[0] - a)
-                angles.append(a)
-                uv.data[li].uv = (a * 0.1 + mid.x * 3, p.z)
-            else:
-                uv.data[li].uv = ((p.y, p.z), (p.x, p.z), (p.x, p.y))[axis]
+            uv.data[li].uv = ((p.y, p.z), (p.x, p.z), (p.x, p.y))[axis]
 
 # material ごとにまとめる
 groups = {}
