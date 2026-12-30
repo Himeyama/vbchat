@@ -288,16 +288,11 @@ box(lower, (0, CENTER.y, (GROUND - 0.2) / 2), (HALF[0] * 2, HALF[1] * 2, -GROUND
 # ---- 向かいの雑居ビル ----
 BACK = PAVE * 2 + ROAD
 for s in (-1, 1):
-    for along, length, away in (("x", 40, HALF[1] + BACK), ("y", 26, HALF[0] + BACK)):
-        t = -length
-        while t < length:
-            width, depth = random.uniform(4.5, 8.5), random.uniform(7, 10)
-            mid = t + width / 2
-            if along == "x":
-                building(Vector((mid, CENTER.y + s * away, GROUND)), 0 if s > 0 else math.pi, width, depth)
-            else:
-                building(Vector((s * away, CENTER.y + mid, GROUND)), s * math.pi / 2, width, depth)
-            t += width + 0.3
+    t = -40  # 左右には建てない。窓の外に大きな壁が立って見える
+    while t < 40:
+        width, depth = random.uniform(4.5, 8.5), random.uniform(7, 10)
+        building(Vector((t + width / 2, CENTER.y + s * (HALF[1] + BACK), GROUND)), 0 if s > 0 else math.pi, width, depth)
+        t += width + 0.3
 # 遠くの高いビル
 for i in range(60):
     a, r, h, w = random.uniform(0, math.tau), random.uniform(55, 80), random.uniform(16, 40), random.uniform(6, 13)
