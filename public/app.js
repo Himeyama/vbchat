@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { Gait } from './gait.js';
+import { Gait } from './gait.js?v=202612302127';
 
 const LIGHT_SCALE = 4; // scripts/build_room.py の SCALE と同じ
 // 席と歩けない所は、scripts/build_room.py が書き出す
@@ -772,7 +772,7 @@ $('say').onsubmit = (e) => {
 };
 $('leave').onclick = () => send({ type: 'stand' });
 // 生存確認。約 10 秒途絶えると、退店になる
-new Worker('ping.js').onmessage = () => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); };
+new Worker('ping.js?v=202612302127').onmessage = () => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); };
 
 // ---- 始める ----
 $('join').hidden = true;

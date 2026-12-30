@@ -10,6 +10,16 @@ foreach ($file in 'public/app.js', 'public/gait.js', 'public/ping.js', 'src/work
     node --check $file
 }
 
+# 配信元が古いファイルを返すことがあるので、js と css を変えたら ?v= を新しくする
+if (git status --porcelain -- 'public/*.js' 'public/*.css') {
+    $v = Get-Date -Format 'yyyyMMddHHmm'
+    foreach ($file in 'public/index.html', 'public/app.js') {
+        $path = Join-Path $PWD $file
+        $text = [IO.File]::ReadAllText($path) -replace '\?v=\d+', "?v=$v"
+        [IO.File]::WriteAllText($path, $text)
+    }
+}
+
 git add -A
 if (git diff --cached --name-only) { git commit -m $Message } else { Write-Host 'コミットする変更はありません' }
 git push
