@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>vbchat — 4人席のチャット</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=202612302141">
+<link rel="stylesheet" href="style.css?v=202612302150">
 <script type="importmap">
 {
   "imports": {
@@ -19,10 +19,62 @@
 <body>
 <canvas id="view"></canvas>
 <div id="overlay"></div>
-<p id="status">読み込んでいます…</p>
+<p id="status"><span class="spinner" aria-hidden="true"><span>⠋<br>⠙<br>⠹<br>⠸<br>⠼<br>⠴<br>⠦<br>⠧<br>⠇<br>⠏</span></span>読み込み中…</p>
 <form id="join">
-  <label>名前 <input id="name" maxlength="16" required autocomplete="nickname"></label>
-  <button>入店する</button>
+  <div id="terms" tabindex="0" role="region" aria-label="利用規約">
+<h2>利用規約</h2>
+<p>vbchat（以下「本サービス」）は、一般に公開しているチャットです。利用するには、この規約への同意が必要です。</p>
+
+<h3>1. 公開の場であること</h3>
+<ul>
+<li>本サービスは、登録なしで誰でも利用できます。同じ部屋にいる人には、知らない人も含め、あなたの名前・発言・位置や動きが見えます。</li>
+<li>見た人が、発言を記録したり広めたりすることは防げません。</li>
+<li>名前は本人確認をしていません。ほかの人が同じ名前を使うことがあります。</li>
+<li>氏名、住所、電話番号、メールアドレス、パスワードなど、他人に知られて困る情報は、書かないでください。</li>
+</ul>
+
+<h3>2. データの扱い</h3>
+<ul>
+<li><strong>保存するもの:</strong> 発言の本文、名前、部屋の名前、送信した日時をサーバーに保存します。古い発言は順に削除します。保存の期間は定めていません。</li>
+<li><strong>画面に出るもの:</strong> 入店する前の発言は、表示しません。</li>
+<li><strong>接続中だけ扱うもの:</strong> 席、位置、向きは、ほかの利用者の画面に表示するために使います。</li>
+<li><strong>お使いの端末に残るもの:</strong> 入力した名前を、次回のためにブラウザーに保存します。ブラウザーのサイトデータを消すと削除できます。</li>
+<li><strong>通信の情報:</strong> IP アドレスやブラウザーの種類などの通信の情報は、本サービスの提供に利用する外部の事業者が、それぞれの方針にしたがって扱うことがあります。</li>
+<li><strong>利用の目的:</strong> 運営者は、保存したデータを、本サービスの提供、不正利用の防止、障害の調査のために確認・削除することがあります。法令に基づく場合を除き、広告などほかの目的に使ったり、第三者に提供したりしません。</li>
+</ul>
+
+<h3>3. 禁止すること</h3>
+<ul>
+<li>脅し、嫌がらせ、差別、誹謗中傷、性的な表現</li>
+<li>他人の個人情報や秘密を書くこと、他人になりすますこと</li>
+<li>他人の著作権などの権利を侵害すること</li>
+<li>法令や公序良俗に反すること</li>
+<li>宣伝、勧誘、大量の投稿、自動操作など、本サービスの運営を妨げること</li>
+</ul>
+
+<h3>4. 発言の制限と退店</h3>
+<ul>
+<li>不適切な語を含む発言や名前は、自動で拒否することがあります。すべてを防げるわけではなく、誤って拒否することもあります。</li>
+<li>通信が途切れた場合は、退店になります。満員の場合は、滞在の長い人から退店になることがあります（運営者が定めた例外を除きます）。</li>
+<li>規約に反する利用があった場合、運営者は、予告なく発言の削除や利用の制限をすることがあります。</li>
+</ul>
+
+<h3>5. 免責</h3>
+<ul>
+<li>本サービスは現状のまま提供します。予告なく内容を変えたり、停止・終了したりすることがあります。</li>
+<li>利用者どうしの争いは、当事者の間で解決してください。</li>
+<li>本サービスの利用、または利用できないことによって生じたいかなる損害についても、理由のいかんを問わず、運営者は一切の責任を負いません。</li>
+</ul>
+
+<h3>6. 規約の変更と準拠法</h3>
+<p>この規約は変更することがあります。変更後の規約は、この画面に掲載した時から適用します。この規約には日本法を適用します。</p>
+<p>制定日: 2026年12月30日</p>
+  </div>
+  <label><input type="checkbox" required> 利用規約に同意する</label>
+  <div class="enter">
+    <label>名前 <input id="name" maxlength="16" required autocomplete="nickname"></label>
+    <button>入店する</button>
+  </div>
 </form>
 <section id="panel" hidden>
   <ol id="log" aria-live="polite"></ol>
@@ -32,6 +84,6 @@
   </form>
   <button type="button" id="leave" hidden>席を立つ</button>
 </section>
-<script type="module" src="app.js?v=202612302141"></script>
+<script type="module" src="app.js?v=202612302150"></script>
 </body>
 </html>

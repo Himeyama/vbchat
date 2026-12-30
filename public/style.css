@@ -21,7 +21,7 @@ input { font: inherit; }
   background: #fffaf0ee; white-space: nowrap; }
 #status:empty { display: none; }
 #join { position: fixed; left: 50%; bottom: 24px; translate: -50% 0; display: flex; gap: 8px; padding: 10px 14px;
-  border-radius: 16px; background: #fffaf0f2; box-shadow: 0 8px 30px #0009; white-space: nowrap; }
+  border-radius: 16px; background: #fffaf0f2; box-shadow: 0 8px 30px #0009; white-space: nowrap; flex-direction: column; align-items: center; }
 #join input { width: 10em; padding: 4px 8px; }
 #panel { position: fixed; left: 8px; bottom: 8px; width: min(300px, 60vw); display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 #panel[hidden], #join[hidden], #leave[hidden] { display: none; }
@@ -32,3 +32,16 @@ input { font: inherit; }
 #say { display: flex; gap: 4px; width: 100%; }
 #say input { flex: 1; min-width: 0; border: 2px solid #7a1425; border-radius: 10px; padding: 5px 10px; background: #fffaf0; }
 #log { scrollbar-width: thin; scrollbar-color: #ffffff4d transparent; overscroll-behavior: contain; }
+/* 点字のぐるぐる。文字の列を1文字ずつ送る。読み込みで忙しい間も止まらないように CSS で動かす */
+.spinner { display: inline-block; height: 1.5em; overflow: hidden; vertical-align: top; margin-right: 6px; }
+.spinner > span { display: block; animation: spin 0.8s steps(10) infinite; }
+@keyframes spin { to { transform: translateY(-100%); } }
+/* 入店の前に読む利用規約。長いので、枠の中で送る */
+#join { width: min(720px, calc(100vw - 16px)); top: 48px; bottom: 12px; }  /* 上は、知らせの出る分を空ける */
+#terms { width: 100%; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; white-space: normal;
+  padding: 4px 12px; border: 1px solid #7a142555; border-radius: 10px; background: #fff; font-size: 13px; }
+#terms h2 { font-size: 1.15em; }
+#terms h3 { font-size: 1em; margin-bottom: 0; }
+#terms ul { margin: 4px 0; padding-left: 1.4em; }
+#join input[type="checkbox"] { width: auto; accent-color: #7a1425; }
+.enter { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; }
