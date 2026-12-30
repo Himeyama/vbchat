@@ -15,7 +15,7 @@ import sys
 import bmesh
 import bpy
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Euler, Matrix, Vector
 
 SOURCE, OUT = (os.path.abspath(p) for p in sys.argv[sys.argv.index("--") + 1:][:2])
 SIZE = 4096
@@ -37,6 +37,7 @@ NAMES = ["喫茶こもれび", "らーめん一番星", "居酒屋ほたる", "�
 SIGNS = ["#b3242c", "#1d4f91", "#1f6b45", "#e8a900", "#f1eee4", "#2a2a30", "#cf5a22"]
 
 materials = {}
+COLOR_OF = {}
 
 
 def linear(color):
@@ -53,7 +54,7 @@ def pattern(name):
     px = np.empty(w * h * 4, dtype=np.float32)
     source.pixels.foreach_get(px)
     lum = px.reshape(h, w, 4)[..., :3].mean(-1)
-    flat = np.clip(0.9 + (lum - lum.mean()) * 0.6, 0, 1)
+    flat = np.clip(0.9 + (lum - lum.mean()) * 0.3, 0, 1)
     image = bpy.data.images.new(name, w, h)
     image.pixels.foreach_set(np.dstack([flat, flat, flat, np.ones_like(flat)]).astype(np.float32).ravel())
     bpy.data.images.remove(source)
@@ -92,6 +93,7 @@ def material(color, photo=None, scale=2.0, glow=0.0):
         bsdf.inputs["Emission Color"].default_value = rgb
         bsdf.inputs["Emission Strength"].default_value = glow
     materials[key] = mat
+    COLOR_OF[mat.name] = linear(color)
     return mat
 
 
@@ -160,6 +162,7 @@ def text(mat, body, center, size, angle, vertical=False, limit=None):
                    @ Matrix.Rotation(math.pi / 2, 4, "X") @ Matrix.Diagonal((squeeze, 1, 1, 1)))
     mesh.materials.append(mat)
     out = bpy.data.objects.new("s", mesh)
+    out["small"] = True
     scene.collection.objects.link(out)
     objects.append(out)
 
@@ -322,7 +325,7 @@ def vending(at, angle, x, y):
     pane(face, [at(x - 0.525, f, 0.08), at(x + 0.525, f, 0.08), at(x + 0.525, f, 1.83), at(x - 0.525, f, 1.83)])
 
 
-def building(front, angle, width, depth):
+def building(front, angle, width, depth, kinds=None, most=9):
     """front は前面の中央（地面）、angle は前面が向く角度（0 で -Y を向く）。"""
     turn = Matrix.Rotation(angle, 3, "Z")
 
@@ -348,8 +351,8 @@ def building(front, angle, width, depth):
     if not DECK:
         DECK.extend(("mansion", "office", "zakkyo", "glass", "modern", "house", "zakkyo", "mansion"))
         random.shuffle(DECK)
-    kind = DECK.pop()
-    floors = 2 + random.randrange(2) if kind == "house" else 3 + int(random.random() ** 1.3 * 6)
+    kind = random.choice(kinds) if kinds else DECK.pop()
+    floors = min(most, 2 + random.randrange(2) if kind == "house" else 3 + int(random.random() ** 1.3 * 6))
     height = floors * FLOOR
     if kind == "mansion":
         wall = material(random.choice(("#a9745a", "#bfa482", "#8d6a58", "#d8d0c0", "#9a8c7c")), "tile", 1.6)
@@ -515,7 +518,17 @@ def building(front, angle, width, depth):
 
 
 # ---- 地面 ----
-ASPHALT = material("#6d6e72", "asphalt_floor", 3.0)
+def photo_material(name, scale):
+    """写真の色をそのまま使う。"""
+    mat = material("#6d6e72", name, scale)
+    image = bpy.data.images.load(f"{SOURCE}/{name}.jpg")
+    next(n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE").image = image
+    mix = next(n for n in mat.node_tree.nodes if n.type == "MIX")
+    mix.inputs[7].default_value = (1.1, 1.1, 1.15, 1)
+    return mat
+
+
+ASPHALT = photo_material("asphalt_01", 2.08)
 PAVING = material("#b5a99a", "square_brick_paving", 1.6)
 LINE = material("#e8e6de")
 
@@ -530,7 +543,7 @@ def ring(mat, inner, width, z, reach=60):
 ring(PAVING, 0, PAVE, GROUND + 0.15)
 ring(ASPHALT, PAVE, ROAD, GROUND)
 ring(PAVING, PAVE + ROAD, PAVE, GROUND + 0.14)  # 手前の歩道と同じ高さで重なると、ちらつく
-ring(flat("#a9a59c"), PAVE * 2 + ROAD, 30, GROUND - 0.03)  # 建物の下と、その先
+ring(flat("#a9a59c"), PAVE * 2 + ROAD, 30, GROUND - 0.05)  # 建物の下と、その先
 EDGE = (HALF[0] + PAVE, HALF[1] + PAVE)
 for s in (-1, 1):
     road_y = CENTER.y + s * (EDGE[1] + ROAD / 2)
@@ -563,11 +576,18 @@ for s in (-1, 1):
         width, depth = random.uniform(3.8, 9.5), random.uniform(7, 10)
         building(Vector((t + width / 2, CENTER.y + s * (HALF[1] + BACK), GROUND)), 0 if s > 0 else math.pi, width, depth)
         t += width + 0.3
+for s in (-1, 1):  # 左右の道の向こうは、3 階までの雑居ビル
+    t = -16.0
+    while t < 16:
+        width = random.uniform(4.5, 7.5)
+        building(Vector((s * (HALF[0] + BACK), CENTER.y + t + width / 2, GROUND)), -s * math.pi / 2, width,
+                 random.uniform(7, 9), ("zakkyo",), 3)
+        t += width + 0.3
 # 遠くの高いビル
 for i in range(60):
     a, r, h, w = random.uniform(0, math.tau), random.uniform(55, 80), random.uniform(16, 40), random.uniform(6, 13)
     if abs(math.cos(a)) > 0.6:
-        h *= 0.3  # 左右は低くして、空が抜けるようにする
+        continue  # 左右には高いビルを建てない
     p = Vector((math.cos(a) * r, CENTER.y + math.sin(a) * r, GROUND + h / 2))
     wall = flat(random.choice(("#bcbfc2", "#cfc9bb", "#9aa3aa", "#b0a18d")))
     box(wall, p, (w, w, h), a)
@@ -606,8 +626,6 @@ def transformer(x, y, z, s):
         box(paint, (x + math.cos(a) * 0.29, y + math.sin(a) * 0.29, z + 0.45), (0.055, 0.016, 0.56), a)
     for dy in (-0.12, 0.12):
         rod(INSULATOR, (x, y + dy, z + 0.98), (x, y + dy, z + 1.08), 0.035, 8)
-    box(WHITE, (x, y - s * 0.33, z + 0.45), (0.2, 0.012, 0.13))
-    text(DARK, "100", Vector((x, y - s * 0.34, z + 0.45)), 0.1, 0 if s > 0 else math.pi)
 
 
 for s in (-1, 1):
@@ -660,21 +678,53 @@ BLUE, RED = material("#1452a8"), material("#c3201c")
 
 
 def signal(x, y, angle):
-    """角の柱から車道の上へ腕を出す。angle は灯器が向く角度。"""
+    """柱から車道の上へ 2.7 m の腕を出す。angle は灯器が向く角度。(-x, z, y) が lamps.js の座標。"""
     turn = Matrix.Rotation(angle, 3, "Z")
     base = Vector((x, y, GROUND))
+    start = len(objects)
+    ARM, H = 2.7, 5.35
 
     def at(dx, dy, z):
         return base + turn @ Vector((dx, dy, z))
 
-    rod(GALV, at(0, 0, 0), at(0, 0, 6.2), 0.11, 14)
-    rod(GALV, at(0, 0, 5.6), at(2.6, 0, 5.75), 0.06, 10)
-    box(material("#dfe1df"), at(2.6, 0, 5.55), (1.25, 0.2, 0.45), angle, 0.08)
-    for i, (color, lit) in enumerate((("#19d4a0", 2.5), ("#4a3c10", 0), ("#471512", 0))):
-        rod(material(color, glow=lit), at(2.2 + i * 0.4, -0.1, 5.55), at(2.2 + i * 0.4, -0.13, 5.55), 0.15, 18)
-        box(DARK, at(2.2 + i * 0.4, -0.2, 5.73), (0.33, 0.18, 0.03), angle)
-    box(material("#dfe1df"), at(0, -0.2, 3.0), (0.3, 0.14, 0.62), angle, 0.05)
-    box(material("#1d2a30"), at(0, -0.28, 3.0), (0.22, 0.02, 0.5), angle)
+    body, zinc, dark = material("#c9ced0"), material("#a5abab"), material("#24282a")
+    pole = material("#b4b9b8")
+    rod(pole, at(0, 0, 0), at(0, 0, 6.35), 0.095, 16, top=0.075)
+    rod(pole, at(0, 0, H), at(ARM - 0.72, 0, H), 0.043, 10)
+    rod(zinc, at(0, 0, 6.25), at(ARM - 0.9, 0, H + 0.02), 0.012, 6)
+    for dz in (-0.05, 0.05):
+        rod(zinc, at(0, 0, H + dz - 0.012), at(0, 0, H + dz + 0.012), 0.102, 16)
+    for i, color in enumerate(("#12e6a0", "#2b2922", "#2c2020")):  # 車から見て左から 青・黄・赤
+        cx = ARM - 0.4 + i * 0.4
+        box(body, at(cx, -0.11, H), (0.394, 0.1, 0.43), angle, 0.035)
+        box(body, at(cx, -0.035, H + 0.01), (0.33, 0.06, 0.3), angle, 0.03)
+        lit = material(color, glow=2.5) if i == 0 else material(color)
+        if i == 0:
+            FLAT[lit.name] = tuple(c * 1.8 for c in linear(color))
+        rod(dark, at(cx, -0.162, H), at(cx, -0.168, H), 0.172, 24)
+        rod(lit, at(cx, -0.17, H), at(cx, -0.174, H), 0.15, 24)
+        for k in range(10):  # 上が長い、短い庇
+            a, b = math.radians(-100 + k * 20), math.radians(-80 + k * 20)
+            long = 0.17 - 0.1 * min(1, abs(k - 4.5) / 5)
+            ring = [(cx + math.sin(t) * 0.172, H + math.cos(t) * 0.172) for t in (a, b)]
+            bm = bmesh.new()
+            bm.faces.new([bm.verts.new(at(u, dy, v)) for (u, v), dy in
+                          ((ring[0], -0.16), (ring[1], -0.16), (ring[1], -0.16 - long), (ring[0], -0.16 - long))])
+            add(bm, dark)
+    for side in (-1, 1):
+        rod(zinc, at(ARM + side * 0.59, -0.1, H), at(ARM + side * 0.66, -0.1, H), 0.035, 12)
+    # 歩行者用
+    box(material("#9aa3a6"), at(0, -0.3, 3.05), (0.34, 0.11, 0.67), angle, 0.03)
+    for dz, color in ((0.163, "#3a1512"), (-0.163, "#123a2e")):
+        box(material(color), at(0, -0.362, 3.05 + dz), (0.25, 0.012, 0.25), angle)
+        box(zinc, at(0, -0.39, 3.05 + dz + 0.14), (0.3, 0.07, 0.01), angle)
+    for side in (-1, 1):
+        rod(zinc, at(0, -0.3, 3.05 + side * 0.385), at(0, 0, 3.05 + side * 0.385), 0.024, 8)
+    # 端子箱と配線の管
+    box(material("#aeb4b3"), at(0, -0.16, 1.55), (0.2, 0.13, 0.32), angle, 0.015)
+    rod(material("#8b9191"), at(0.05, -0.12, 1.7), at(0.05, -0.1, 5.2), 0.014, 6)
+    for o in objects[start:]:
+        o["small"] = True
 
 
 def disc(mat, center, radius, angle, sides=28, spin=0.0):
@@ -760,48 +810,6 @@ def road_sign(x, y, angle, kind):
         board(name, x, y, base.z + top - 0.34 - 0.63 * i, angle)
 
 
-def guide_sign(x, y, angle):
-    """車道の上の案内標識。nambu-simulator と同じ、2.7 × 1.8 m の青い板と矢印。"""
-    turn = Matrix.Rotation(angle, 3, "Z")
-    base = Vector((x, y, GROUND))
-    W, H, mid_x, mid_z = 2.7, 1.8, 2.45, 5.9
-
-    def at(dx, dy, z):
-        return base + turn @ Vector((dx, dy, z))
-
-    def on(px, py, d=0.14):  # 768 × 512 の絵の座標から
-        return at(mid_x + (px / 768 - 0.5) * W, -d, mid_z + (0.5 - py / 512) * H)
-
-    blue, white = material(INK["blue"]), material(INK["white"])
-    rod(GALV, at(0, 0, 0), at(0, 0, 6.9), 0.11, 14)
-    for z in (mid_z - 0.5, mid_z + 0.5):
-        rod(GALV, at(0, 0.02, z), at(3.6, 0.02, z), 0.05, 10)
-    box(blue, at(mid_x, -0.09, mid_z), (W, 0.05, H), angle)
-
-    def bar(a, b, width, d):
-        p, q = on(*a, d), on(*b, d)
-        side = (q - p).cross(turn @ Vector((0, 1, 0))).normalized() * width / 2
-        bm = bmesh.new()
-        bm.faces.new([bm.verts.new(v) for v in (p - side, q - side, q + side, p + side)])
-        add(bm, white)
-
-    for a, b in (((14, 14), (754, 14)), ((14, 498), (754, 498))):
-        bar(a, b, 0.03, 0.128)
-    for a, b in (((14, 20), (14, 492)), ((754, 20), (754, 492))):
-        bar(a, b, 0.03, 0.129)
-    bar((384, 470), (384, 200), 0.12, 0.13)
-    bar((298, 300), (470, 300), 0.12, 0.132)
-    for tip, l, r in (((384, 154), (424, 200), (344, 200)), ((252, 300), (298, 260), (298, 340)),
-                      ((516, 300), (470, 340), (470, 260))):
-        bm = bmesh.new()
-        bm.faces.new([bm.verts.new(on(*v, 0.134)) for v in (tip, l, r)])
-        add(bm, white)
-    for (kanji, roman), px, py, width in ((("横浜", "Yokohama"), 384, 72, 520), (("溝口", "Mizonokuchi"), 134, 282, 206),
-                                          (("川崎", "Kawasaki"), 634, 282, 206)):
-        text(white, kanji, on(px, py, 0.135), 0.23, angle, limit=width / 768 * W)
-        text(white, roman, on(px, py + 54, 0.135), 0.11, angle, limit=width / 768 * W)
-
-
 EX, EY = HALF[0] + PAVE - 0.4, HALF[1] + PAVE - 0.4
 far_y = CENTER.y + HALF[1] + PAVE + ROAD + 0.9
 near_y = CENTER.y - HALF[1] - PAVE - ROAD - 0.9
@@ -809,8 +817,6 @@ signal(-EX - 0.3, far_y, 0.0)
 signal(EX + 0.3, near_y, math.pi)
 signal(HALF[0] + PAVE + ROAD + 0.9, CENTER.y + EY, -math.pi / 2)
 signal(-HALF[0] - PAVE - ROAD - 0.9, CENTER.y - EY, math.pi / 2)
-guide_sign(-17, far_y, 0.0)
-guide_sign(17, near_y, math.pi)
 for x, y, a, kind in ((-4.2, far_y, -math.pi / 2, ("zebra",)), (4.2, near_y, math.pi / 2, ("zebra",)),
                       (13, far_y, -math.pi / 2, ("forty", "noParking")), (-13, near_y, math.pi / 2, ("forty", "noParking")),
                       (24, far_y, -math.pi / 2, ("noParking",)), (-24, near_y, math.pi / 2, ("noParking",)),
@@ -886,56 +892,6 @@ car("white-taxi-sedan", -8.5, CENTER.y + EDGE[1] + ROAD / 4, math.pi, "#2f7d5b")
 car("white-box-truck", 24, CENTER.y - EDGE[1] - ROAD * 3 / 4, math.pi)
 car("japanese-kei-truck", -21, CENTER.y - EDGE[1] - ROAD / 4, 0)
 
-GREENS = [[material(c) for c in row] for row in (("#3f6a2a", "#55822f", "#6f9a3a", "#85ad4a"),
-                                              ("#2f5530", "#3f6b38", "#52803f", "#679349"),
-                                              ("#5c7a28", "#779433", "#96ab3f", "#b0bd55"))]
-foliage = {}
-BARK = material("#6b5846", "plaster_grey_04", 0.6)
-
-
-def tree(x, y, size, leaves):
-    """幹から枝を分け、枝先ごとに葉の房を付ける。"""
-    def leaf(c):
-        a = Vector((random.gauss(0, 1), random.gauss(0, 1), random.gauss(0, 0.6))).normalized() * random.uniform(0.07, 0.13)
-        b = a.orthogonal().normalized() * a.length * 0.55
-        foliage.setdefault(random.choice(leaves), []).append((c - a, c - b, c + a, c + b))
-
-    fork = Vector((x, y, GROUND + 2.0 * size))
-    rod(BARK, (x, y, GROUND), fork, 0.13 * size, 10, top=0.085 * size)
-    ends = [fork + Vector((0, 0, 1.9 * size))]
-    rod(BARK, fork, ends[0], 0.07 * size, 7, top=0.02)
-    turn = random.uniform(0, math.tau)
-    for i in range(6):
-        a = turn + i * 1.05 + random.uniform(-0.3, 0.3)
-        start = fork + Vector((0, 0, random.uniform(-0.2, 0.8) * size))
-        end = start + Vector((math.cos(a), math.sin(a), random.uniform(0.5, 1.3))) * random.uniform(0.7, 1.05) * size
-        rod(BARK, start, end, 0.055 * size, 6, top=0.018)
-        ends.append(end)
-        for _ in range(2):
-            tip = start.lerp(end, random.uniform(0.45, 0.9)) + Vector((random.uniform(-0.6, 0.6), random.uniform(-0.6, 0.6), random.uniform(0.2, 0.7))) * size
-            rod(BARK, start.lerp(end, 0.5), tip, 0.022 * size, 5, top=0.008)
-            ends.append(tip)
-    for end in ends:
-        r = random.uniform(0.35, 0.55) * size
-        for _ in range(95):
-            v = Vector((random.gauss(0, 1), random.gauss(0, 1), random.gauss(0, 0.8))).normalized()
-            leaf(end + v * r * random.random() ** 0.35)
-
-
-for s in (-1, 1):
-    for k in range(9):
-        x, y = -30 + k * 7.5 + random.uniform(-0.5, 0.5), CENTER.y + s * (EDGE[1] - 0.8)
-        box(material("#5d5a54"), (x, y, GROUND + 0.18), (1.0, 1.0, 0.06))
-        tree(x, y, random.uniform(0.78, 1.12), random.choice(GREENS))
-for mat, quads in foliage.items():
-    mesh = bpy.data.meshes.new("leaves")
-    mesh.from_pydata([v for q in quads for v in q], [], [tuple(range(i * 4, i * 4 + 4)) for i in range(len(quads))])
-    mesh.materials.append(mat)
-    obj = bpy.data.objects.new("s", mesh)
-    scene.collection.objects.link(obj)
-    objects.append(obj)
-
-
 def add_wires():
     """電線は焼かずに、暗い色を持つ細い三角柱にする。"""
     verts, faces = [], []
@@ -951,11 +907,12 @@ def add_wires():
                 u, v = start + i * 3 + k, start + i * 3 + (k + 1) % 3
                 faces.append((u, v, v + 3, u + 3))
     colors_ = [(0.012, 0.012, 0.014, 1.0)] * len(verts)
-    for obj in plains:  # 遠景。面の向きで明るさを変える
-        base = FLAT[obj.data.materials[0].name]
+    sun_way = Euler((math.radians(46), math.radians(18), math.radians(28))).to_matrix() @ Vector((0, 0, 1))
+    for obj in plains:  # 細かい部品と遠景。日の向きで明るさを決める
+        name = obj.data.materials[0].name
+        base = FLAT.get(name) or COLOR_OF[name]
         for poly in obj.data.polygons:
-            n = poly.normal
-            shade = 1.0 if n.z > 0.5 else 0.55 + 0.4 * max(0, -0.4 * n.x - 0.9 * n.y)
+            shade = 0.5 + 0.75 * max(0, poly.normal.dot(sun_way))
             start = len(verts)
             verts += [obj.data.vertices[i].co.copy() for i in poly.vertices]
             faces.append(tuple(range(start, len(verts))))
@@ -985,13 +942,28 @@ for obj in objects:
     bm.to_mesh(obj.data)
     bm.free()
 
-SIDE = {PAVING.name: flat("#bdb4a8"), ASPHALT.name: flat("#85878c")}
-for o in objects:  # 左右の遠い地面は、粗く焼くとまだらになる
+FLOORS = {PAVING.name, ASPHALT.name, LINE.name, material("#77746d").name, material("#55524d").name}
+ground = [o for o in objects if o.data.materials[0].name in FLOORS
+          and max((v.co.z for v in o.data.vertices), default=0) < GROUND + 0.3]
+objects = [o for o in objects if o not in ground]
+
+def unbaked(o):
+    """細かい部品。絵に焼くと何万もの小さな島になり、壁や道に回る画素がなくなる。"""
     name = o.data.materials[0].name
-    if name in SIDE and abs(sum(v.co.x for v in o.data.vertices) / max(1, len(o.data.vertices))) > 15:
-        o.data.materials[0] = SIDE[name]
-plains = [o for o in objects if o.data.materials[0].name in FLAT]
-objects = [o for o in objects if o.data.materials[0].name not in FLAT]
+    if name in FLAT:
+        return True
+    if name not in COLOR_OF or not o.data.vertices:
+        return False  # 窓・標識・室外機などの、絵を貼った面
+    if o.get("small"):
+        return True
+    size = sorted(max(v.co[i] for v in o.data.vertices) - min(v.co[i] for v in o.data.vertices) for i in range(3))
+    return size[1] < 0.17 or size[2] < 0.9
+
+
+signs = [o for o in objects if o.data.materials[0].name.startswith("msign_")]
+objects = [o for o in objects if o not in signs]
+plains = [o for o in objects if unbaked(o)]
+objects = [o for o in objects if not unbaked(o)]
 if "render" in sys.argv:
     plains, shown = [], plains
 
@@ -1048,7 +1020,7 @@ for face in bm.faces:
     distance = (c - Vector((0, CENTER.y, 0))).length
     k = min(1.6, 18 / max(distance, 1))
     if c.z < GROUND + 0.4 and island[0].normal.z > 0.9:  # 広い地面は粗くてよい
-        k *= 0.3
+        k *= 0.5
     if street.data.materials[island[0].material_index].name.startswith(("msign_", "maircon", "mvending_")):
         k *= 2.5
     uvs = [l[layer] for f in island for l in f.loops]
@@ -1059,6 +1031,76 @@ bmesh.update_edit_mesh(street.data)
 bpy.ops.uv.select_all(action="SELECT")
 bpy.ops.uv.pack_islands(margin=0.0006, rotate=True, shape_method="AABB")
 bpy.ops.object.mode_set(mode="OBJECT")
+
+def sign_sheet():
+    """標識の絵を横に並べた 1 枚にして、UV を合わせ、明るさを頂点の色に持たせる。"""
+    names = list(FACES)
+    sheet = np.zeros((512, 512 * len(names), 4), dtype=np.float32)
+    for i, name in enumerate(names):
+        image = next(n for n in FACES[name].node_tree.nodes if n.type == "TEX_IMAGE").image
+        px = np.empty(512 * 512 * 4, dtype=np.float32)
+        image.pixels.foreach_get(px)
+        sheet[:, i * 512:(i + 1) * 512] = px.reshape(512, 512, 4)
+    out = bpy.data.images.new("signs", 512 * len(names), 512, alpha=False)
+    out.pixels.foreach_set(sheet.ravel())
+    out.filepath_raw = f"{OUT}/textures/signs.png"
+    out.file_format = "PNG"
+    out.save()
+    for obj in signs:
+        i = names.index(obj.data.materials[0].name[len("msign_"):])
+        for loop in obj.data.uv_layers["map"].data:
+            loop.uv.x = (i + min(0.998, max(0.002, loop.uv.x))) / len(names)
+        colors = obj.data.color_attributes.new("Color", "FLOAT_COLOR", "POINT")
+        colors.data.foreach_set("color", np.tile((0.95, 0.95, 0.95, 1.0), len(obj.data.vertices)).astype(np.float32))
+        obj.data.attributes.active_color = colors
+
+
+def bake_ground():
+    """地面を真上から撮る。白線も影も、にじまずに写る。ほかの物は影だけを落とす。"""
+    low = (-61.0, CENTER.y - 20.0)
+    size = (122.0, 40.0)
+    for obj in scene.collection.objects:
+        if obj.type == "MESH" and obj not in ground:
+            obj.visible_camera = False
+    cam = bpy.data.cameras.new("top")
+    cam.type = "ORTHO"
+    cam.ortho_scale = size[0]
+    eye = bpy.data.objects.new("top", cam)
+    eye.location = (0, CENTER.y, 60)
+    scene.collection.objects.link(eye)
+    scene.camera = eye
+    scene.render.resolution_x, scene.render.resolution_y = 4096, round(4096 * size[1] / size[0])
+    scene.view_settings.view_transform = "Standard"
+    scene.view_settings.exposure = -0.15
+    scene.render.image_settings.file_format = "WEBP"
+    scene.render.image_settings.quality = 92
+    scene.render.filepath = f"{OUT}/textures/ground.webp"
+    scene.cycles.use_denoising = True
+    bpy.ops.render.render(write_still=True)
+    for obj in scene.collection.objects:
+        obj.visible_camera = True
+    # 書き出すのは、上の面だけ
+    verts, faces, uvs = [], [], []
+    for obj in ground:
+        if obj.data.materials[0].name not in (PAVING.name, ASPHALT.name):
+            continue
+        for poly in obj.data.polygons:
+            if poly.normal.z < 0.9:
+                continue
+            start = len(verts)
+            for i in poly.vertices:
+                co = obj.data.vertices[i].co
+                verts.append(co.copy())
+                uvs.append(((co.x - low[0]) / size[0], (co.y - low[1]) / size[1]))
+            faces.append(tuple(range(start, len(verts))))
+    mesh = bpy.data.meshes.new("ground")
+    mesh.from_pydata(verts, [], faces)
+    layer = mesh.uv_layers.new(name="light")
+    layer.data.foreach_set("uv", np.array([uvs[l.vertex_index] for l in mesh.loops], dtype=np.float32).ravel())
+    obj = bpy.data.objects.new("ground", mesh)
+    scene.collection.objects.link(obj)
+    return obj
+
 
 # ---- 日差し ----
 sun = bpy.data.lights.new("sun", "SUN")
@@ -1158,7 +1200,7 @@ out = bpy.data.images.new("out", SIZE, SIZE, alpha=False)
 out.pixels.foreach_set(np.dstack([v, np.ones((SIZE, SIZE))]).astype(np.float32).ravel())
 out.filepath_raw = f"{OUT}/textures/city.webp"
 out.file_format = "WEBP"
-out.save(quality=90)
+out.save(quality=95)
 
 # 書き出すのは、焼いた絵の UV と形だけ
 for name in [layer.name for layer in street.data.uv_layers if layer.name != "light"]:
@@ -1175,7 +1217,18 @@ bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 bpy.ops.object.join()
 cars[0].name = "cars"
 lines = add_wires()
-for obj in (street, cars[0], lines):
+sign_sheet()
+bpy.ops.object.select_all(action="DESELECT")
+for obj in signs:
+    obj.select_set(True)
+bpy.context.view_layer.objects.active = signs[0]
+bpy.ops.object.join()
+signs[0].name = "signs"
+for obj in ground:
+    obj.hide_select = False
+floor = bake_ground()
+bpy.ops.object.select_all(action="DESELECT")
+for obj in (street, cars[0], lines, signs[0], floor):
     obj.select_set(True)
 bpy.ops.export_scene.gltf(filepath=f"{OUT}/city.glb", export_format="GLB", use_selection=True, export_materials="NONE",
                           export_vertex_color="ACTIVE", export_active_vertex_color_when_no_material=True,

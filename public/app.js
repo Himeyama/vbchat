@@ -218,8 +218,8 @@ async function loadRoom() {
   scene.add(gltf.scene);
 
   // ガラスの外は、日差しと影を焼いた日本の街（scripts/build_street.py）。遠くは空気でかすませる
-  const [street, cityLight, sky, carPaint] = await Promise.all([
-    new GLTFLoader().loadAsync('city.glb'), textures.loadAsync('textures/city.webp'), textures.loadAsync('textures/sky.jpg'), textures.loadAsync('textures/cars.jpg'),
+  const [street, cityLight, sky, carPaint, groundLight, signPaint] = await Promise.all([
+    new GLTFLoader().loadAsync('city.glb'), textures.loadAsync('textures/city.webp'), textures.loadAsync('textures/sky.jpg'), textures.loadAsync('textures/cars.jpg'), textures.loadAsync('textures/ground.webp'), textures.loadAsync('textures/signs.png'),
   ]);
   cityLight.flipY = false;
   cityLight.channel = 0;
@@ -228,8 +228,15 @@ async function loadRoom() {
   const baked = new THREE.MeshBasicMaterial({ map: cityLight, toneMapped: false });
   carPaint.flipY = false;
   carPaint.colorSpace = THREE.SRGBColorSpace;
+  for (const t of [groundLight, signPaint]) {
+    t.flipY = false;
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 8;
+  }
   // 車と電線の明るさは、頂点の色に焼いてある
-  const painted = { cars: new THREE.MeshBasicMaterial({ map: carPaint, vertexColors: true, toneMapped: false }),
+  const painted = { ground: new THREE.MeshBasicMaterial({ map: groundLight, toneMapped: false }),
+    signs: new THREE.MeshBasicMaterial({ map: signPaint, vertexColors: true, toneMapped: false, side: THREE.DoubleSide }),
+    cars: new THREE.MeshBasicMaterial({ map: carPaint, vertexColors: true, toneMapped: false }),
     wires: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }) };
   street.scene.traverse((o) => { if (o.isMesh) o.material = painted[o.name] ?? baked; });
   scene.add(street.scene);
@@ -647,6 +654,25 @@ function setUsers(list) {
   $('leave').hidden = me()?.seat == null;
 }
 
+let audio = null; // 入店のボタンを押したときに作る（操作なしには音を出せない）
+
+/** 発言が届いた合図。高い音を 2 つ、短く続ける。 */
+function chime() {
+  if (!audio) return;
+  audio.resume();
+  [880, 1318.5].forEach((hz, i) => {
+    const at = audio.currentTime + i * 0.09;
+    const tone = new OscillatorNode(audio, { frequency: hz });
+    const gain = new GainNode(audio, { gain: 0 });
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(0.12, at + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, at + 0.35);
+    tone.connect(gain).connect(audio.destination);
+    tone.start(at);
+    tone.stop(at + 0.4);
+  });
+}
+
 const handlers = {
   hello: (m) => {
     myId = m.id;
@@ -661,6 +687,7 @@ const handlers = {
   },
   say: (m) => {
     addLog(m);
+    if (m.id !== myId) chime();
     const p = people.get(m.id);
     if (!p) return;
     // 続けて話すと、吹き出しを下に足していく
@@ -731,6 +758,7 @@ $('join').onsubmit = (e) => {
   myName = $('name').value.trim();
   if (!myName || $('join').hidden) return;
   localStorage.setItem('vbchat.name', myName);
+  audio ??= new AudioContext();
   $('join').hidden = true;
   $('panel').hidden = false;
   $('status').textContent = '';
