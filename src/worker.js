@@ -77,6 +77,8 @@ export class Room extends DurableObject {
     this.ctx.acceptWebSocket(server);
     const user = {
       id: crypto.randomUUID(), name, room, seat: null, small: false, last: 0, joined: Date.now(),
+      // 発言と一緒に残す接続元。ほかの利用者には送らない（users() に含めない）
+      ip: request.headers.get('CF-Connecting-IP') ?? '', ua: clean(request.headers.get('User-Agent'), 256),
       x: Math.random() * 3 - 1.5, z: 1.4 + Math.random() * 0.8, yaw: Math.PI, // 手前の通路に、奥を向いて立つ
     };
     server.serializeAttachment(user);
@@ -158,8 +160,8 @@ export class Room extends DurableObject {
         ws.send(JSON.stringify({ type: 'blocked' }));
         return;
       }
-      await this.env.DB.prepare('INSERT INTO messages (room, name, text, created_at) VALUES (?, ?, ?, ?)')
-        .bind(user.room, user.name, text, now).run();
+      await this.env.DB.prepare('INSERT INTO messages (room, name, text, created_at, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(user.room, user.name, text, now, user.ip ?? null, user.ua ?? null).run();
       // 古い発言の削除は多くの行を読むので、たまに行う
       if (Math.random() < 0.02) await this.env.DB
         .prepare('DELETE FROM messages WHERE room = ?1 AND id <= (SELECT id FROM messages WHERE room = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)')
