@@ -6,9 +6,11 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true # git や npm が失敗したら、そこで止める
 Set-Location (Split-Path $PSScriptRoot)
 
-foreach ($file in 'public/app.js', 'public/gait.js', 'public/ping.js', 'src/worker.js') {
+foreach ($file in 'public/app.js', 'public/gait.js', 'public/ping.js', 'src/worker.js', 'src/filter.js') {
     node --check $file
 }
+
+node --test test/filter.test.mjs
 
 # 配信元が古いファイルを返すことがあるので、js と css を変えたら ?v= を新しくする
 if (git status --porcelain -- 'public/*.js' 'public/*.css') {

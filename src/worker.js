@@ -1,6 +1,7 @@
 // 部屋ごとの Durable Object が WebSocket と席を持ち、発言は D1 に残す。
 import { DurableObject } from 'cloudflare:workers';
 import layout from '../public/layout.json';
+import { isBlocked } from './filter.js';
 
 const SEATS = layout.seats.length;
 const MAX_PEOPLE = SEATS; // 定員は席の数（60）
@@ -58,6 +59,13 @@ export class Room extends DurableObject {
     const name = clean(url.searchParams.get('name'), 16);
     if (!name) return new Response('name required', { status: 400 });
     this.sweep(); // 途絶えた人の席は、入る前に空ける
+    if (isBlocked(name)) {
+      const [client, server] = Object.values(new WebSocketPair());
+      server.accept();
+      server.send(JSON.stringify({ type: 'badname' }));
+      server.close(4004, 'badname');
+      return new Response(null, { status: 101, webSocket: client });
+    }
     const [client, server] = Object.values(new WebSocketPair());
     // ここから受け付けまで await を挟まないので、同時に来ても 4 人を超えない
     if (this.users().length >= MAX_PEOPLE && !(name === VIP && this.evict())) {
@@ -145,6 +153,11 @@ export class Room extends DurableObject {
         return;
       }
       ws.serializeAttachment({ ...user, last: now });
+      // 問題のある発言は、残さず、本人にだけ知らせる
+      if (isBlocked(text)) {
+        ws.send(JSON.stringify({ type: 'blocked' }));
+        return;
+      }
       await this.env.DB.prepare('INSERT INTO messages (room, name, text, created_at) VALUES (?, ?, ?, ?)')
         .bind(user.room, user.name, text, now).run();
       // 古い発言の削除は多くの行を読むので、たまに行う

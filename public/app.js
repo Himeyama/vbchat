@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { Gait } from './gait.js?v=202612302127';
+import { Gait } from './gait.js?v=202612302132';
 
 const LIGHT_SCALE = 4; // scripts/build_room.py の SCALE と同じ
 // 席と歩けない所は、scripts/build_room.py が書き出す
@@ -681,6 +681,10 @@ const handlers = {
     $('status').textContent = '';
   },
   users: (m) => setUsers(m.users),
+  blocked: () => {
+    $('status').textContent = '不適切な表現が含まれるため、送れませんでした';
+    setTimeout(() => { $('status').textContent = ''; }, 4000);
+  },
   move: (m) => {
     const p = people.get(m.id);
     if (p && m.id !== myId) Object.assign(p, { x: m.x, z: m.z, yaw: m.yaw });
@@ -730,10 +734,10 @@ function connect() {
   ws.onmessage = (e) => {
     if (e.data === 'pong') return;
     const m = JSON.parse(e.data);
-    if (m.type === 'full' || m.type === 'kicked' || m.type === 'timeout') {
+    if (m.type === 'full' || m.type === 'kicked' || m.type === 'timeout' || m.type === 'badname') {
       ws.onclose = null; // つなぎ直さない
       return goOut({ full: '満員です。席が空いてから入店してください', kicked: '満員のため、退店になりました',
-        timeout: '通信が途切れたため、退店になりました' }[m.type]);
+        timeout: '通信が途切れたため、退店になりました', badname: 'その名前は使えません' }[m.type]);
     }
     handlers[m.type]?.(m);
     // つなぎ直したら、元の席か場所に戻る
@@ -772,7 +776,7 @@ $('say').onsubmit = (e) => {
 };
 $('leave').onclick = () => send({ type: 'stand' });
 // 生存確認。約 10 秒途絶えると、退店になる
-new Worker('ping.js?v=202612302127').onmessage = () => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); };
+new Worker('ping.js?v=202612302132').onmessage = () => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); };
 
 // ---- 始める ----
 $('join').hidden = true;
