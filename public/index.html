@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>vbchat — 4人席のチャット</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.3.3/lib/three-vrm.module.min.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="overlay"></div>
+<p id="status">読み込んでいます…</p>
+<form id="join">
+  <label>名前 <input id="name" maxlength="16" required autocomplete="nickname"></label>
+  <button>入店する</button>
+</form>
+<section id="panel" hidden>
+  <ol id="log" aria-live="polite"></ol>
+  <button type="button" id="leave" hidden>席を立つ</button>
+</section>
+<script type="module" src="app.js"></script>
+</body>
+</html>

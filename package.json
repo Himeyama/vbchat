@@ -1,0 +1,14 @@
+{
+  "name": "vbchat",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply vbchat --local && wrangler dev --port 8787",
+    "deploy": "wrangler d1 migrations apply vbchat --remote && wrangler deploy",
+    "log": "wrangler d1 execute vbchat --remote --command \"SELECT datetime(created_at/1000,'unixepoch','+9 hours') AS time, room, name, text FROM messages ORDER BY id DESC LIMIT 50\"",
+    "clear": "wrangler d1 execute vbchat --remote --command \"DELETE FROM messages\""
+  },
+  "devDependencies": {
+    "wrangler": "4.40.0"
+  }
+}
