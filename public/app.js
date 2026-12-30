@@ -679,7 +679,6 @@ const handlers = {
     myId = m.id;
     setUsers(m.users);
     $('status').textContent = '';
-    $('hint').hidden = false;
   },
   users: (m) => setUsers(m.users),
   move: (m) => {
@@ -716,7 +715,7 @@ function goOut(message) {
   myId = null;
   setUsers([]);
   $('log').replaceChildren();
-  $('panel').hidden = $('hint').hidden = true;
+  $('panel').hidden = true;
   $('join').hidden = false;
   $('status').textContent = message;
 }
