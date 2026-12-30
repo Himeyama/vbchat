@@ -296,6 +296,8 @@ for s in (-1, 1):
 # 遠くの高いビル
 for i in range(60):
     a, r, h, w = random.uniform(0, math.tau), random.uniform(55, 80), random.uniform(16, 40), random.uniform(6, 13)
+    if abs(math.cos(a)) > 0.6:
+        h *= 0.3  # 左右は低くして、空が抜けるようにする
     p = Vector((math.cos(a) * r, CENTER.y + math.sin(a) * r, GROUND + h / 2))
     wall = material(random.choice(("#bcbfc2", "#cfc9bb", "#9aa3aa", "#b0a18d")))
     box(wall, p, (w, w, h), a)
