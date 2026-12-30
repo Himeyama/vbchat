@@ -68,3 +68,5 @@ npm run clear
 - 人のモデル `public/avatar.vrm` は、ひかり作（VRM 1.0 ライセンス、クレジット表記が必要）
 - モケットの畝と窓の外の景色は `public/app.js` で描いています。
 
+
+街の車は mint.gg の CC0 のモデル、道路標識の輪郭と自動販売機の絵は nambu-simulator のものです（`assets/`）。

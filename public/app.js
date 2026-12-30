@@ -24,7 +24,7 @@ const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true })
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 120);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200) /* near が小さいと、遠くの重なった面がちらつく */;
 const HOME = new THREE.Vector3(SEATS[0].view[0], 0.88, SEATS[0].view[1] - 0.1); // 入店前に見る席
 const target = HOME.clone();
 const orbit = { yaw: 0, pitch: 0.48, zoom: 1 };
@@ -218,15 +218,20 @@ async function loadRoom() {
   scene.add(gltf.scene);
 
   // ガラスの外は、日差しと影を焼いた日本の街（scripts/build_street.py）。遠くは空気でかすませる
-  const [street, cityLight, sky] = await Promise.all([
-    new GLTFLoader().loadAsync('city.glb'), textures.loadAsync('textures/city.webp'), textures.loadAsync('textures/sky.jpg'),
+  const [street, cityLight, sky, carPaint] = await Promise.all([
+    new GLTFLoader().loadAsync('city.glb'), textures.loadAsync('textures/city.webp'), textures.loadAsync('textures/sky.jpg'), textures.loadAsync('textures/cars.jpg'),
   ]);
   cityLight.flipY = false;
   cityLight.channel = 0;
   cityLight.colorSpace = THREE.SRGBColorSpace;
   cityLight.anisotropy = 8;
   const baked = new THREE.MeshBasicMaterial({ map: cityLight, toneMapped: false });
-  street.scene.traverse((o) => { if (o.isMesh) o.material = baked; });
+  carPaint.flipY = false;
+  carPaint.colorSpace = THREE.SRGBColorSpace;
+  // 車と電線の明るさは、頂点の色に焼いてある
+  const painted = { cars: new THREE.MeshBasicMaterial({ map: carPaint, vertexColors: true, toneMapped: false }),
+    wires: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }) };
+  street.scene.traverse((o) => { if (o.isMesh) o.material = painted[o.name] ?? baked; });
   scene.add(street.scene);
   sky.mapping = THREE.EquirectangularReflectionMapping;
   sky.colorSpace = THREE.SRGBColorSpace;
