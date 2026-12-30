@@ -5,7 +5,6 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import { createCity } from './city.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { Gait } from './gait.js';
 
@@ -28,11 +27,16 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 120);
 const HOME = new THREE.Vector3(SEATS[0].view[0], 0.88, SEATS[0].view[1] - 0.1); // 入店前に見る席
 const target = HOME.clone();
-const orbit = { yaw: 0, pitch: 0.48 };
+const orbit = { yaw: 0, pitch: 0.48, zoom: 1 };
+const PITCH = [-0.45, 0.85]; // 下は目線より下から見上げる角度
+const zoomBy = (k) => {
+  orbit.zoom = THREE.MathUtils.clamp(orbit.zoom * k, 0.35, 1.8);
+  placeCamera();
+};
 
 function placeCamera() {
   // 縦長の画面では離れて、4 席が入るようにする
-  const d = me()?.seat === null ? 2.5 : Math.min(2.75 * Math.max(1, 1.15 / camera.aspect), 3.9);
+  const d = (me()?.seat === null ? 2.5 : Math.min(2.75 * Math.max(1, 1.15 / camera.aspect), 3.9)) * orbit.zoom;
   camera.fov = camera.aspect < 0.8 ? 62 : 45;
   const dir = new THREE.Vector3(Math.sin(orbit.yaw) * Math.cos(orbit.pitch), Math.sin(orbit.pitch), Math.cos(orbit.yaw) * Math.cos(orbit.pitch));
   // 壁や天井の先へは、向きを変えずに距離を詰める（詰めきれない壁際では、ガラスの少し外へ出る）
@@ -65,7 +69,21 @@ addEventListener('resize', resize);
 resize();
 
 let drag = null, dragged = 0;
+const fingers = new Map();
+let spread = 0;
+const gap = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); };
+$('view').addEventListener('wheel', (e) => {
+  e.preventDefault();
+  zoomBy(Math.exp(THREE.MathUtils.clamp(e.deltaY, -200, 200) * 0.0012));
+}, { passive: false });
+for (const type of ['pointerup', 'pointercancel']) $('view').addEventListener(type, (e) => fingers.delete(e.pointerId));
 $('view').addEventListener('pointerdown', (e) => {
+  fingers.set(e.pointerId, e);
+  if (fingers.size === 2) {
+    spread = gap();
+    drag = null;
+    return;
+  }
   drag = e;
   dragged = 0;
   document.activeElement?.blur(); // 入力欄を離れて、歩けるようにする
@@ -77,11 +95,18 @@ $('view').addEventListener('pointerup', (e) => {
 });
 $('view').addEventListener('pointercancel', () => { drag = null; });
 $('view').addEventListener('pointermove', (e) => {
+  if (fingers.has(e.pointerId)) fingers.set(e.pointerId, e);
+  if (fingers.size === 2) {
+    const now = gap();
+    if (now > 0 && spread > 0) zoomBy(spread / now);
+    spread = now;
+    return;
+  }
   if (!drag) return;
   dragged += Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY);
   orbit.yaw -= (e.clientX - drag.clientX) * 0.004;
   turnCamera(0, 0);
-  orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + (e.clientY - drag.clientY) * 0.003, 0.15, 0.75);
+  orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + (e.clientY - drag.clientY) * 0.003, ...PITCH);
   drag = e;
   placeCamera();
 });
@@ -89,7 +114,7 @@ $('view').addEventListener('pointermove', (e) => {
 function turnCamera(yaw, pitch) {
   orbit.yaw += yaw;
   if (me()?.seat != null) orbit.yaw = THREE.MathUtils.clamp(orbit.yaw, -1.2, 1.2); // 歩く間はぐるりと回せる
-  orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + pitch, 0.15, 0.75);
+  orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + pitch, ...PITCH);
   placeCamera();
 }
 
@@ -192,11 +217,21 @@ async function loadRoom() {
   gltf.scene.children.filter((o) => o.name.startsWith('cup_')).forEach((o) => o.removeFromParent());
   scene.add(gltf.scene);
 
-  // ガラスの外は、日本の街。遠くは空気でかすませる
-  const { city, sky } = createCity();
-  scene.add(city);
+  // ガラスの外は、日差しと影を焼いた日本の街（scripts/build_street.py）。遠くは空気でかすませる
+  const [street, cityLight, sky] = await Promise.all([
+    new GLTFLoader().loadAsync('city.glb'), textures.loadAsync('textures/city.webp'), textures.loadAsync('textures/sky.jpg'),
+  ]);
+  cityLight.flipY = false;
+  cityLight.channel = 0;
+  cityLight.colorSpace = THREE.SRGBColorSpace;
+  cityLight.anisotropy = 8;
+  const baked = new THREE.MeshBasicMaterial({ map: cityLight, toneMapped: false });
+  street.scene.traverse((o) => { if (o.isMesh) o.material = baked; });
+  scene.add(street.scene);
+  sky.mapping = THREE.EquirectangularReflectionMapping;
+  sky.colorSpace = THREE.SRGBColorSpace;
   scene.background = sky;
-  scene.fog = new THREE.Fog('#dbe4ea', 28, 150);
+  scene.fog = new THREE.Fog('#c9d8e6', 35, 170);
 }
 
 // ---- 窓ガラス ----
@@ -229,11 +264,11 @@ function streaks() {
 
 /** 店の外周に、色味・映り込み・光の筋を重ねたガラスを張る */
 function addGlass() {
-  const tint = new THREE.MeshBasicMaterial({ color: '#7fb3ad', transparent: true, opacity: 0.16, depthWrite: false });
+  const tint = new THREE.MeshBasicMaterial({ color: '#7fb3ad', transparent: true, opacity: 0.08, depthWrite: false });
   // 黒い鏡を足し合わせると、映り込みだけが乗る（斜めから見るほど強い）
-  const mirror = new THREE.MeshPhysicalMaterial({ color: '#000', roughness: 0.03, ior: 2, envMapIntensity: 1.6,
+  const mirror = new THREE.MeshPhysicalMaterial({ color: '#000', roughness: 0.03, ior: 2, envMapIntensity: 0.25,
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
-  const shine = new THREE.MeshBasicMaterial({ map: streaks(), transparent: true, opacity: 0.09,
+  const shine = new THREE.MeshBasicMaterial({ map: streaks(), transparent: true, opacity: 0.05,
     blending: THREE.AdditiveBlending, depthWrite: false });
   // [幅, x, z, 室内を向く角度]。scripts/build_room.py の壁の位置に合わせる
   for (const [width, x, z, angle] of [[13.2, 0, -7.7, 0], [13.2, 0, 3, Math.PI], [10.7, -6.6, -2.35, Math.PI / 2], [10.7, 6.6, -2.35, -Math.PI / 2]]) {
@@ -386,7 +421,7 @@ function pose({ vrm, gait }, seated, phase, amount, t) {
 
 // ---- 歩く ----
 const keys = new Set();
-let goal = null, sent = '', sentAt = 0;
+let goal = null, sent = '', sentAt = 0, seen = '';
 const typing = () => document.activeElement?.tagName === 'INPUT';
 const WALK_KEYS = { KeyW: [0, 1], KeyS: [0, -1], KeyA: [-1, 0], KeyD: [1, 0] };
 const LOOK_KEYS = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -444,7 +479,10 @@ function steer(p, dt) {
 
 function report(p, now) {
   const state = [p.x.toFixed(2), p.z.toFixed(2), p.yaw.toFixed(2)].join();
-  if (state === sent || now - sentAt < 100) return;
+  const stopped = state === seen; // 前のコマから動いていない
+  seen = state;
+  // 歩いている間は 2 秒に 1 回。止まったら、その場所をすぐ知らせる
+  if (state === sent || now - sentAt < (stopped ? 300 : 2000)) return;
   if (send({ type: 'move', x: p.x, z: p.z, yaw: p.yaw })) { sent = state; sentAt = now; }
 }
 
@@ -460,13 +498,15 @@ function animate(p, dt, t, sample) {
     p.root.rotation.y = seat.yaw;
     p.model.position.y = seat.height - p.hips * scale; // 座面の上に腰を置く
   } else {
-    // ほかの人は、届いた位置へなめらかに寄せる
+    // ほかの人は、届いた位置まで歩かせる（位置は数秒おきに届く）。離れすぎたら、そこへ移す
     const at = p.root.position;
-    const gap = Math.hypot(p.x - at.x, p.z - at.z);
-    const k = p.id === myId || gap > 1.5 ? 1 : Math.min(1, dt * 10);
-    moved = gap > 1.5 ? 0 : gap * k;
-    at.set(at.x + (p.x - at.x) * k, 0, at.z + (p.z - at.z) * k);
-    p.root.rotation.y += Math.atan2(Math.sin(p.yaw - p.root.rotation.y), Math.cos(p.yaw - p.root.rotation.y)) * Math.min(1, dt * 12);
+    const dx = p.x - at.x, dz = p.z - at.z, gap = Math.hypot(dx, dz);
+    const jump = gap > 7;
+    const k = p.id === myId || jump ? 1 : Math.min(1, (SPEED * Math.max(1, gap / 3) * dt) / Math.max(gap, 1e-6));
+    moved = jump ? 0 : gap * k;
+    at.set(at.x + dx * k, 0, at.z + dz * k);
+    const face = p.id !== myId && gap > 0.05 ? Math.atan2(dx, dz) : p.yaw; // 歩く間は進む向き
+    p.root.rotation.y += Math.atan2(Math.sin(face - p.root.rotation.y), Math.cos(face - p.root.rotation.y)) * Math.min(1, dt * 12);
     p.model.position.y = 0;
   }
   // 進んだ距離だけ周期を進めるので、接地した足は滑らない
@@ -605,8 +645,6 @@ function setUsers(list) {
 const handlers = {
   hello: (m) => {
     myId = m.id;
-    $('log').replaceChildren();
-    m.history.forEach(addLog);
     setUsers(m.users);
     $('status').textContent = '';
     $('hint').hidden = false;
@@ -658,10 +696,12 @@ function connect() {
   ws = new WebSocket(url);
   ws.onopen = () => { retry = 1000; };
   ws.onmessage = (e) => {
+    if (e.data === 'pong') return;
     const m = JSON.parse(e.data);
-    if (m.type === 'full' || m.type === 'kicked') {
+    if (m.type === 'full' || m.type === 'kicked' || m.type === 'timeout') {
       ws.onclose = null; // つなぎ直さない
-      return goOut(m.type === 'full' ? '満員です。席が空いてから入店してください' : '満員のため、退店になりました');
+      return goOut({ full: '満員です。席が空いてから入店してください', kicked: '満員のため、退店になりました',
+        timeout: '通信が途切れたため、退店になりました' }[m.type]);
     }
     handlers[m.type]?.(m);
     // つなぎ直したら、元の席か場所に戻る
@@ -698,6 +738,8 @@ $('say').onsubmit = (e) => {
   $('text').focus();
 };
 $('leave').onclick = () => send({ type: 'stand' });
+// 生存確認。約 10 秒途絶えると、退店になる
+new Worker('ping.js').onmessage = () => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); };
 
 // ---- 始める ----
 $('join').hidden = true;

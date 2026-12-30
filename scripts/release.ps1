@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true # git や npm が失敗したら、そこで止める
 Set-Location (Split-Path $PSScriptRoot)
 
-foreach ($file in 'public/app.js', 'public/city.js', 'public/gait.js', 'src/worker.js') {
+foreach ($file in 'public/app.js', 'public/gait.js', 'public/ping.js', 'src/worker.js') {
     node --check $file
 }
 
@@ -15,3 +15,4 @@ if (git diff --cached --name-only) { git commit -m $Message } else { Write-Host 
 git push
 npm run deploy
 Write-Host '公開しました: https://vbchat.hikari-dev.com/'
+

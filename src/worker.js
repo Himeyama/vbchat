@@ -4,7 +4,8 @@ import layout from '../public/layout.json';
 
 const SEATS = layout.seats.length;
 const MAX_PEOPLE = SEATS; // 定員は席の数（60）
-const HISTORY = 30;
+const TIMEOUT = 10000; // 画面からの生存確認がこの間なければ、退店とみなす
+const CHECK = 5000; // 確かめる間隔
 const KEEP = 500; // 部屋ごとに残す発言の数
 const VIP = 'ひかり'; // 満員でも入れて、追い出されない名前
 // 改行や制御文字、文字の向きを変える符号を除く
@@ -25,14 +26,38 @@ export default {
 };
 
 export class Room extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    // 生存確認には、部屋を起こさずに返事をする
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+
+  /** 通信の途絶えた人を退店させる */
+  sweep() {
+    const limit = Date.now() - TIMEOUT;
+    let left = false;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+      const seen = Math.max(ws.deserializeAttachment().joined, this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0);
+      if (seen >= limit) continue;
+      try { ws.send(JSON.stringify({ type: 'timeout' })); } catch { /* もう届かない */ }
+      ws.close(4003, 'timeout');
+      left = true;
+    }
+    if (left) this.broadcast({ type: 'users', users: this.users() });
+  }
+
+  async alarm() {
+    this.sweep();
+    if (this.users().length) await this.ctx.storage.setAlarm(Date.now() + CHECK);
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     const room = url.pathname.split('/').pop();
     const name = clean(url.searchParams.get('name'), 16);
     if (!name) return new Response('name required', { status: 400 });
-    const { results } = await this.env.DB
-      .prepare('SELECT name, text, created_at FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?')
-      .bind(room, HISTORY).all();
+    this.sweep(); // 途絶えた人の席は、入る前に空ける
     const [client, server] = Object.values(new WebSocketPair());
     // ここから受け付けまで await を挟まないので、同時に来ても 4 人を超えない
     if (this.users().length >= MAX_PEOPLE && !(name === VIP && this.evict())) {
@@ -47,7 +72,8 @@ export class Room extends DurableObject {
       x: Math.random() * 3 - 1.5, z: 1.4 + Math.random() * 0.8, yaw: Math.PI, // 手前の通路に、奥を向いて立つ
     };
     server.serializeAttachment(user);
-    server.send(JSON.stringify({ type: 'hello', id: user.id, users: this.users(), history: results.reverse() }));
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + CHECK);
+    server.send(JSON.stringify({ type: 'hello', id: user.id, users: this.users() })); // 入る前の発言は送らない
     this.broadcast({ type: 'users', users: this.users() }, server);
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -121,7 +147,8 @@ export class Room extends DurableObject {
       ws.serializeAttachment({ ...user, last: now });
       await this.env.DB.prepare('INSERT INTO messages (room, name, text, created_at) VALUES (?, ?, ?, ?)')
         .bind(user.room, user.name, text, now).run();
-      await this.env.DB
+      // 古い発言の削除は多くの行を読むので、たまに行う
+      if (Math.random() < 0.02) await this.env.DB
         .prepare('DELETE FROM messages WHERE room = ?1 AND id <= (SELECT id FROM messages WHERE room = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)')
         .bind(user.room, KEEP).run();
       this.broadcast({ type: 'say', id: user.id, name: user.name, text, created_at: now });
