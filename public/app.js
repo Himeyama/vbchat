@@ -218,8 +218,8 @@ async function loadRoom() {
   scene.add(gltf.scene);
 
   // ガラスの外は、日差しと影を焼いた日本の街（scripts/build_street.py）。遠くは空気でかすませる
-  const [street, cityLight, sky, carPaint, groundLight, signPaint] = await Promise.all([
-    new GLTFLoader().loadAsync('city.glb'), textures.loadAsync('textures/city.webp'), textures.loadAsync('textures/sky.jpg'), textures.loadAsync('textures/cars.jpg'), textures.loadAsync('textures/ground.webp'), textures.loadAsync('textures/signs.png'),
+  const [street, cityLight, sky, carPaint, groundLight, signPaint, logoPaint] = await Promise.all([
+    new GLTFLoader().loadAsync('city.glb'), textures.loadAsync('textures/city.webp'), textures.loadAsync('textures/sky.jpg'), textures.loadAsync('textures/cars.jpg'), textures.loadAsync('textures/ground.webp'), textures.loadAsync('textures/signs.png'), textures.loadAsync('textures/logos.webp'),
   ]);
   cityLight.flipY = false;
   cityLight.channel = 0;
@@ -228,7 +228,7 @@ async function loadRoom() {
   const baked = new THREE.MeshBasicMaterial({ map: cityLight, toneMapped: false });
   carPaint.flipY = false;
   carPaint.colorSpace = THREE.SRGBColorSpace;
-  for (const t of [groundLight, signPaint]) {
+  for (const t of [groundLight, signPaint, logoPaint]) {
     t.flipY = false;
     t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = 8;
@@ -236,6 +236,7 @@ async function loadRoom() {
   // 車と電線の明るさは、頂点の色に焼いてある
   const painted = { ground: new THREE.MeshBasicMaterial({ map: groundLight, toneMapped: false }),
     signs: new THREE.MeshBasicMaterial({ map: signPaint, vertexColors: true, toneMapped: false, side: THREE.DoubleSide }),
+    logos: new THREE.MeshBasicMaterial({ map: logoPaint, vertexColors: true, toneMapped: false }),
     cars: new THREE.MeshBasicMaterial({ map: carPaint, vertexColors: true, toneMapped: false }),
     wires: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }) };
   street.scene.traverse((o) => { if (o.isMesh) o.material = painted[o.name] ?? baked; });

@@ -34,7 +34,6 @@ FONT = bpy.data.fonts.load(r"C:\Windows\Fonts\YuGothB.ttc")
 
 NAMES = ["喫茶こもれび", "らーめん一番星", "居酒屋ほたる", "あおば歯科", "ひばり書房", "カラオケ歌丸", "すずらん薬局",
          "学習塾青空", "焼肉まる福", "クリーニング白雪", "中華龍門", "そば処たかせ", "不動産みのり", "美容室はな"]
-SIGNS = ["#b3242c", "#1d4f91", "#1f6b45", "#e8a900", "#f1eee4", "#2a2a30", "#cf5a22"]
 
 materials = {}
 COLOR_OF = {}
@@ -272,6 +271,40 @@ def rod(mat, a, b, radius, sides=8, top=None):
     return add(bm, mat)
 
 
+# ---- 店のロゴの看板（絵は pack_logos.py が作る。焼かずに貼る） ----
+with open(f"{ASSETS}/logos/atlas.json", encoding="utf-8") as f:
+    LOGOS = json.load(f)
+logo_image = bpy.data.images.load(f"{OUT}/textures/logos.webp")
+logo_image.name = "logo"
+LOGO = textured(logo_image)
+
+
+def logo(n, kind, center, angle, width, height):
+    """center を中心に、angle の向き（-Y が 0）の看板の面を作る。図柄は縦横比を保ち、余りは地の色。"""
+    info = LOGOS[n][kind]
+    u0, v0, u1, v1 = info["rect"]
+    w = min(width * 0.94, height * 0.9 * info["aspect"])
+    h = w / info["aspect"]
+    right = Matrix.Rotation(angle, 3, "Z") @ Vector((1, 0, 0))
+    xs, zs = (-width / 2, -w / 2, w / 2, width / 2), (-height / 2, -h / 2, h / 2, height / 2)
+    bm = bmesh.new()
+    layer = bm.loops.layers.uv.new("map")
+    for i in range(3):
+        for j in range(3):  # 面を重ねないように、図柄とその周りの 9 枚に分ける
+            corners = ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1))
+            face = bm.faces.new([bm.verts.new(center + right * xs[a] + Vector((0, 0, zs[b]))) for a, b in corners])
+            uvs = ((u0, v0), (u1, v0), (u1, v1), (u0, v1)) if i == j == 1 else [info["blank"]] * 4
+            for loop, uv in zip(face.loops, uvs):
+                loop[layer].uv = uv
+    add(bm, LOGO)["own_uv"] = True
+
+
+def ink_on(color):
+    """地の色の上で読める文字の色。"""
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return "#222222" if r * 0.3 + g * 0.6 + b * 0.1 > 150 else "#ffffff"
+
+
 def aircon_picture():
     """室外機の正面。丸いガード（同心円と放射状の桟）と、右の点検ふた。"""
     w, h = 256, 190
@@ -410,7 +443,7 @@ def building(front, angle, width, depth, kinds=None, most=9):
                     part(wall, x + side * (pitch + w) / 4, 0.1, base + 1.7, (pitch - w) / 2, 0.2, 1.8)
             window(x, base + 0.83, w, 1.74)
             if kind in ("zakkyo", "office", "house") and random.random() < 0.4:
-                aircon(at, angle, x + w * 0.15, -0.01, base + 0.08)
+                aircon(at, angle, x + w * 0.15, -0.01, base + (0.22 if level == 1 else 0.08))  # 1 階の看板より上
         if kind == "mansion":
             part(wall, 0, -0.45, base + 0.03, width, 0.95, 0.14)  # ベランダの床
             if width < 5.5:
@@ -463,15 +496,14 @@ def building(front, angle, width, depth, kinds=None, most=9):
             part(wall, side * width * 0.28, 1.6, height + 1.7, width * 0.36, 2.6, 2.6)
         else:
             m = random.randrange(len(NAMES))
-            part(material(SIGNS[(m + 1) % len(SIGNS)]), 0, 0.5, height + 2.2, width * 0.7, 0.15, 1.2)
-            text(material("#222222" if SIGNS[(m + 1) % len(SIGNS)] in ("#f1eee4", "#e8a900") else "#ffffff"),
-                 NAMES[m], at(0, 0.38, height + 2.2), 0.7, angle, limit=width * 0.62)
+            part(material(LOGOS[m]["bg"]), 0, 0.5, height + 2.2, width * 0.7, 0.15, 1.2)
+            logo(m, "yoko", at(0, 0.415, height + 2.2), angle, width * 0.7, 1.2)
             for dx in (-width * 0.3, width * 0.3):
                 part(DARK, dx, 0.55, height + 1.0, 0.08, 0.08, 1.4)
     # 1 階の店
     n = random.randrange(len(NAMES))
-    color = SIGNS[n % len(SIGNS)]
-    ink = material("#222222" if color in ("#f1eee4", "#e8a900") else "#ffffff")
+    color = LOGOS[n]["bg"]
+    ink = material(ink_on(color))
     part(material("#2e2b29"), 0, 0.17, 1.35, width - 0.5, 0.05, 2.7)
     bays1 = max(2, int((width - 0.8) / 1.1))
     step = (width - 0.8) / bays1
@@ -487,7 +519,7 @@ def building(front, angle, width, depth, kinds=None, most=9):
             part(ALU, a, 0.1, 1.3, 0.06, 0.06, 2.2)
             part(ALU, a + step / 2, 0.1, 2.38, step, 0.07, 0.07)
     part(material(color), 0, -0.08, 3.0, width - 0.3, 0.16, 0.8, 0.02)
-    text(ink, NAMES[n], at(0, -0.17, 3.0), 0.5, angle, limit=width - 0.8)
+    logo(n, "yoko", at(0, -0.17, 3.0), angle, width - 0.3, 0.76)
     if random.random() < 0.6:  # テントのひさし
         for k in range(int((width - 0.4) / 0.4)):
             x = -width / 2 + 0.4 + k * 0.4
@@ -507,14 +539,12 @@ def building(front, angle, width, depth, kinds=None, most=9):
         x = (width / 2 - 0.45) * random.choice((-1, 1))
         for level in range(1, min(floors, 5)):
             m = random.randrange(len(NAMES))
-            name, color = NAMES[m], SIGNS[(m + 2) % len(SIGNS)]
-            ink = material("#222222" if color in ("#f1eee4", "#e8a900") else "#ffffff")
+            color = LOGOS[m]["bg"]
             z = level * FLOOR + 1.7
             part(ALU, x, -0.55, z, 0.2, 0.82, 2.9, 0.025)
             part(material(color), x, -0.55, z, 0.22, 0.74, 2.8)
             for side in (-1, 1):
-                text(ink, name, at(x + side * 0.12, -0.55, z), min(0.5, 2.6 / len(name)),
-                     angle + side * math.pi / 2, vertical=True)
+                logo(m, "tate", at(x + side * 0.12, -0.55, z), angle + side * math.pi / 2, 0.74, 2.8)
 
 
 # ---- 地面 ----
@@ -961,7 +991,8 @@ def unbaked(o):
 
 
 signs = [o for o in objects if o.data.materials[0].name.startswith("msign_")]
-objects = [o for o in objects if o not in signs]
+logos = [o for o in objects if o.data.materials[0].name == LOGO.name]
+objects = [o for o in objects if o not in signs and o not in logos]
 plains = [o for o in objects if unbaked(o)]
 objects = [o for o in objects if not unbaked(o)]
 if "render" in sys.argv:
@@ -1053,6 +1084,26 @@ def sign_sheet():
         colors = obj.data.color_attributes.new("Color", "FLOAT_COLOR", "POINT")
         colors.data.foreach_set("color", np.tile((0.95, 0.95, 0.95, 1.0), len(obj.data.vertices)).astype(np.float32))
         obj.data.attributes.active_color = colors
+
+
+def join_logos():
+    """看板の面を 1 つにまとめ、向きに応じた明るさを頂点の色に持たせる。"""
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in logos:
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = logos[0]
+    bpy.ops.object.join()
+    obj = logos[0]
+    obj.name = "logos"
+    sunward = sun_obj.rotation_euler.to_matrix() @ Vector((0, 0, 1))
+    colors = obj.data.color_attributes.new("Color", "FLOAT_COLOR", "POINT")
+    normal = obj.matrix_world.to_3x3()
+    for poly in obj.data.polygons:
+        k = 0.72 + 0.26 * max(0.0, (normal @ poly.normal).dot(sunward))
+        for i in poly.vertices:  # 頂点は面ごとに別
+            colors.data[i].color = (k, k, k, 1)
+    obj.data.attributes.active_color = colors
+    return obj
 
 
 def bake_ground():
@@ -1224,11 +1275,12 @@ for obj in signs:
 bpy.context.view_layer.objects.active = signs[0]
 bpy.ops.object.join()
 signs[0].name = "signs"
+boards = join_logos()
 for obj in ground:
     obj.hide_select = False
 floor = bake_ground()
 bpy.ops.object.select_all(action="DESELECT")
-for obj in (street, cars[0], lines, signs[0], floor):
+for obj in (street, cars[0], lines, signs[0], boards, floor):
     obj.select_set(True)
 bpy.ops.export_scene.gltf(filepath=f"{OUT}/city.glb", export_format="GLB", use_selection=True, export_materials="NONE",
                           export_vertex_color="ACTIVE", export_active_vertex_color_when_no_material=True,
