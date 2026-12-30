@@ -1,8 +1,9 @@
 # vbchat
 
-喫茶店で話すチャット。左下の欄にメッセージを打つと、頭の上に吹き出しが出ます。4人席に座るほか、店内を歩けます（床を押すか WASD・矢印キー）。
-1部屋に入れるのは4人までで、5人目は「満員です」と表示されます。
+喫茶店で話すチャット。左下の欄にメッセージを打つと、頭の上に吹き出しが出ます。4人のボックス席12卓と窓向きカウンター12席の60席があり、店内を歩けます（床を押すか WASD。カメラはドラッグか矢印キー）。
+1部屋の定員は60人で、61人目は「満員です」と表示されます。
 ただし名前が「ひかり」の人は満員でも入れて、代わりにいちばん長くいる人が退店になります（名前は誰でも名乗れます）。
+- `/min` と打つと体が小さくなります。席を立つか歩くと元に戻ります。
 - 発言は `**太字**`・`*斜体*`・`` `コード` ``・`# 見出し`（`##`・`###`）が使えます。
 
 - `?room=名前` で部屋を分けます（指定が無ければ `main`）。
@@ -24,10 +25,10 @@ npm install
 npm run dev
 ```
 
-公開する:
+コミット・push・公開をまとめて行う（https://vbchat.hikari-dev.com/）:
 
 ```powershell
-npm run deploy
+.\scripts\release.ps1 "fix: 直した内容"
 ```
 
 発言を新しい順に50件見る:
@@ -44,7 +45,7 @@ npm run clear
 
 ## 部屋の作り直し
 
-形と灯りは `scripts/build_room.py` にあります。Blender で陰影を焼いて、`public/room.glb` と `public/textures/light.png` を書き出します。
+形と灯りは `scripts/build_room.py` にあります。Blender で陰影を焼いて、`public/room.glb` と `public/textures/light.webp` を書き出します。
 
 ```powershell
 & "C:\Program Files\Blender Foundation\Blender 5.0\blender.exe" -b --factory-startup -P scripts/build_room.py -- public
@@ -52,6 +53,8 @@ npm run clear
 
 ## 素材
 
+- ガラスの向こうの日本の街は `public/city.js` が組み立てます（店名は架空）。
+- 歩く動きは nambu-simulator の `gait.js`。
 - 写真素材は [Poly Haven](https://polyhaven.com/)（CC0）: `hinoki_planks`・`dark_wooden_planks`・`brick_wall_13`・`dark_wood`・`white_plaster_02`
 - 人のモデル `public/avatar.vrm` は、ひかり作（VRM 1.0 ライセンス、クレジット表記が必要）
 - モケットの畝と窓の外の景色は `public/app.js` で描いています。

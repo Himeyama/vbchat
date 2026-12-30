@@ -1,8 +1,9 @@
 // 部屋ごとの Durable Object が WebSocket と席を持ち、発言は D1 に残す。
 import { DurableObject } from 'cloudflare:workers';
+import layout from '../public/layout.json';
 
-const SEATS = 4;
-const MAX_PEOPLE = 4; // 4 人席なので、5 人目は入れない
+const SEATS = layout.seats.length;
+const MAX_PEOPLE = SEATS; // 定員は席の数（60）
 const HISTORY = 30;
 const KEEP = 500; // 部屋ごとに残す発言の数
 const VIP = 'ひかり'; // 満員でも入れて、追い出されない名前
@@ -42,8 +43,8 @@ export class Room extends DurableObject {
     }
     this.ctx.acceptWebSocket(server);
     const user = {
-      id: crypto.randomUUID(), name, room, seat: null, last: 0, joined: Date.now(),
-      x: Math.random() * 2.4 - 1.2, z: 1.7, yaw: Math.PI, // 手前の通路に、席を向いて立つ
+      id: crypto.randomUUID(), name, room, seat: null, small: false, last: 0, joined: Date.now(),
+      x: Math.random() * 3 - 1.5, z: 1.4 + Math.random() * 0.8, yaw: Math.PI, // 手前の通路に、奥を向いて立つ
     };
     server.serializeAttachment(user);
     server.send(JSON.stringify({ type: 'hello', id: user.id, users: this.users(), history: results.reverse() }));
@@ -68,7 +69,7 @@ export class Room extends DurableObject {
     return this.ctx.getWebSockets()
       .filter((ws) => ws !== except && ws.readyState === WebSocket.READY_STATE_OPEN)
       .map((ws) => ws.deserializeAttachment())
-      .map(({ id, name, seat, x, z, yaw }) => ({ id, name, seat, x, z, yaw }));
+      .map(({ id, name, seat, small, x, z, yaw }) => ({ id, name, seat, small, x, z, yaw }));
   }
 
   broadcast(message, except) {
@@ -94,19 +95,29 @@ export class Room extends DurableObject {
       this.broadcast({ type: 'users', users: this.users() });
     } else if (message?.type === 'stand') {
       if (user.seat === null) return;
-      // 座っていた側の、席の手前に立つ
-      ws.serializeAttachment({ ...user, seat: null, x: user.seat < 2 ? -0.55 : 0.55, z: 1.15, yaw: 0 });
+      // 座っていた席の手前に立つ
+      const [x, z] = layout.seats[user.seat].stand;
+      ws.serializeAttachment({ ...user, seat: null, small: false, x, z, yaw: 0 }); // 立つと元の大きさ
       this.broadcast({ type: 'users', users: this.users() });
     } else if (message?.type === 'move') {
       const { x, z, yaw } = message;
       if (user.seat !== null || ![x, z, yaw].every(Number.isFinite)) return;
-      const to = { x: Math.max(-3.6, Math.min(3.6, x)), z: Math.max(-4.65, Math.min(3.15, z)), yaw };
-      ws.serializeAttachment({ ...user, ...to });
+      const [x0, x1, z0, z1] = layout.bounds;
+      const to = { x: Math.max(x0, Math.min(x1, x)), z: Math.max(z0, Math.min(z1, z)), yaw };
+      const grow = user.small && (to.x !== user.x || to.z !== user.z); // 歩くと元の大きさ
+      ws.serializeAttachment({ ...user, ...to, small: user.small && !grow });
+      if (grow) this.broadcast({ type: 'users', users: this.users() });
       this.broadcast({ type: 'move', id: user.id, ...to }, ws);
     } else if (message?.type === 'say') {
       const text = clean(message.text, 140);
       const now = Date.now();
       if (!text || now - user.last < 300) return;
+      // /min は発言にせず、体を小さくする
+      if (text === '/min') {
+        ws.serializeAttachment({ ...user, last: now, small: true });
+        this.broadcast({ type: 'users', users: this.users() });
+        return;
+      }
       ws.serializeAttachment({ ...user, last: now });
       await this.env.DB.prepare('INSERT INTO messages (room, name, text, created_at) VALUES (?, ?, ?, ?)')
         .bind(user.room, user.name, text, now).run();

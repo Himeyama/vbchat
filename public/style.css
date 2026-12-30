@@ -6,7 +6,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #140c08; col
 .tag { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; gap: 4px;
   width: max-content; max-width: min(260px, 70vw); }
 .tag > * { pointer-events: auto; }
-.bubble { position: relative; background: #fffaf0; border-radius: 14px; padding: 6px 12px; overflow-wrap: anywhere;
+.bubble { position: relative; transform-origin: 50% 100%; background: #fffaf0; border-radius: 14px; padding: 6px 12px; overflow-wrap: anywhere;
   white-space: pre-wrap; box-shadow: 0 3px 12px #0008; }
 .who { background: #2b1a10cc; color: #fff; border-radius: 99px; padding: 0 10px; font-size: 12px; border-bottom: 2px solid var(--c); }
 .sit { border: 1px solid #fff9; background: #7a1425dd; color: #fff; border-radius: 99px; padding: 6px 14px; cursor: pointer; }

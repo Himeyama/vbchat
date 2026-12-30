@@ -2,6 +2,7 @@ name = "vbchat"
 main = "src/worker.js"
 compatibility_date = "2025-09-01"
 account_id = "1557b91bbda1c4878adc86e0cc1c5a64"
+routes = [{ pattern = "vbchat.hikari-dev.com", custom_domain = true }]
 
 [assets]
 directory = "public"
