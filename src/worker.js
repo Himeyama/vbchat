@@ -8,7 +8,9 @@ const MAX_PEOPLE = SEATS; // 定員は席の数（4）
 const TIMEOUT = 10000; // 画面からの生存確認がこの間なければ、退室とみなす
 const CHECK = 5000; // 確かめる間隔
 const KEEP = 500; // 部屋ごとに残す発言の数
-const VIP = 'ひかり'; // 満員でも入れて、追い出されない名前
+const VIP = 'ひかり'; // 満員でも入れて、閲覧のみに回されない名前
+/** 玄関に、部屋の奥を向いて立つ */
+const atDoor = () => ({ seat: null, small: false, x: between(layout.spawn.x), z: between(layout.spawn.z), yaw: layout.spawn.yaw });
 const between = ([low, high]) => low + Math.random() * (high - low);
 // 改行や制御文字、文字の向きを変える符号を除く
 const clean = (value, max) =>
@@ -51,7 +53,8 @@ export class Room extends DurableObject {
 
   async alarm() {
     this.sweep();
-    if (this.users().length) await this.ctx.storage.setAlarm(Date.now() + CHECK);
+    // 閲覧だけの人も、途絶えたら片付ける
+    if (this.open().length) await this.ctx.storage.setAlarm(Date.now() + CHECK);
   }
 
   async fetch(request) {
@@ -68,44 +71,52 @@ export class Room extends DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
     const [client, server] = Object.values(new WebSocketPair());
-    // ここから受け付けまで await を挟まないので、同時に来ても 4 人を超えない
-    if (this.users().length >= MAX_PEOPLE && !(name === VIP && this.evict())) {
-      server.accept();
-      server.send(JSON.stringify({ type: 'full' }));
-      server.close(4001, 'full');
-      return new Response(null, { status: 101, webSocket: client });
-    }
+    // ここから受け付けまで await を挟まないので、同時に来ても定員を超えない
+    // 満員なら、人物を出さずに閲覧だけしてもらう
+    const viewer = this.users().length >= MAX_PEOPLE && !(name === VIP && this.evict());
     this.ctx.acceptWebSocket(server);
     const user = {
-      id: crypto.randomUUID(), name, room, seat: null, small: false, last: 0, joined: Date.now(),
+      id: crypto.randomUUID(), name, room, viewer, last: 0, joined: Date.now(),
       // 発言と一緒に残す接続元。ほかの利用者には送らない（users() に含めない）
       ip: request.headers.get('CF-Connecting-IP') ?? '', ua: clean(request.headers.get('User-Agent'), 256),
-      x: between(layout.spawn.x), z: between(layout.spawn.z), yaw: layout.spawn.yaw, // 玄関に、部屋の奥を向いて立つ
+      ...atDoor(),
     };
     server.serializeAttachment(user);
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + CHECK);
-    server.send(JSON.stringify({ type: 'hello', id: user.id, users: this.users() })); // 入る前の発言は送らない
-    this.broadcast({ type: 'users', users: this.users() }, server);
+    this.greet(server); // 入る前の発言は送らない
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** いちばん長くいる人（VIP を除く）に帰ってもらう。相手がいなければ false */
+  /** 入った人に今の様子を伝え、ほかの人にも知らせる（閲覧だけの人は知らせない） */
+  greet(ws) {
+    const { id, viewer } = ws.deserializeAttachment();
+    const users = this.users();
+    ws.send(JSON.stringify({ type: 'hello', id, viewer, capacity: MAX_PEOPLE, users }));
+    if (!viewer) this.broadcast({ type: 'users', users }, ws);
+  }
+
+  open() {
+    return this.ctx.getWebSockets().filter((ws) => ws.readyState === WebSocket.READY_STATE_OPEN);
+  }
+
+  /** いちばん長くいる人（VIP を除く）に、閲覧だけに回ってもらう。相手がいなければ false */
   evict() {
-    const [oldest] = this.ctx.getWebSockets()
-      .filter((ws) => ws.readyState === WebSocket.READY_STATE_OPEN)
+    const [oldest] = this.open()
       .map((ws) => ({ ws, user: ws.deserializeAttachment() }))
-      .filter(({ user }) => user.name !== VIP)
+      .filter(({ user }) => !user.viewer && user.name !== VIP)
       .sort((a, b) => a.user.joined - b.user.joined);
     if (!oldest) return false;
-    oldest.ws.send(JSON.stringify({ type: 'kicked' }));
-    oldest.ws.close(4002, 'kicked');
+    oldest.ws.serializeAttachment({ ...oldest.user, viewer: true, seat: null });
+    oldest.ws.send(JSON.stringify({ type: 'viewing' }));
     return true;
   }
 
+  /** 部屋にいる人（閲覧だけの人は含めない） */
   users(except) {
-    return this.ctx.getWebSockets()
-      .filter((ws) => ws !== except && ws.readyState === WebSocket.READY_STATE_OPEN)
+    return this.open()
+      .filter((ws) => ws !== except)
       .map((ws) => ws.deserializeAttachment())
+      .filter((user) => !user.viewer)
       .map(({ id, name, seat, small, x, z, yaw }) => ({ id, name, seat, small, x, z, yaw }));
   }
 
@@ -123,6 +134,14 @@ export class Room extends DurableObject {
     try { message = JSON.parse(raw); } catch { return; }
     if (ws.readyState !== WebSocket.READY_STATE_OPEN) return; // 退室させた相手の発言は受けない
     const user = ws.deserializeAttachment();
+
+    if (user.viewer) {
+      // 閲覧だけの人にできるのは、空きが出たときに入ることだけ
+      if (message?.type !== 'enter' || this.users().length >= MAX_PEOPLE) return;
+      ws.serializeAttachment({ ...user, ...atDoor(), viewer: false, joined: Date.now() });
+      this.greet(ws);
+      return;
+    }
 
     if (message?.type === 'sit') {
       const seat = message.seat;

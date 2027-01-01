@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { Gait } from './gait.js?v=202701020032';
+import { Gait } from './gait.js?v=202701020041';
 
 const LIGHT_SCALE = 4; // scripts/build_apartment.py の SCALE と同じ
 // 席と歩けない所。scripts/build_apartment.py の寸法に合わせて手で書く（範囲は [x0, x1, z0, z1]）
@@ -18,6 +18,7 @@ const el = (tag, className, text) => Object.assign(document.createElement(tag), 
 // ---- 画面 ----
 const people = new Map(); // 接続の id → 人
 let ws = null, myId = null, myName = '', entered = false;
+let viewing = false, capacity = SEATS.length; // viewing は、満員で閲覧だけのとき
 const me = () => people.get(myId);
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
@@ -555,6 +556,16 @@ function setUsers(list) {
     renderTag(p);
   }
   $('leave').hidden = me()?.seat == null;
+  showViewing();
+}
+
+/** 閲覧だけの間は、入力欄の代わりに知らせを出す。空きが出たら入室のボタンも出す */
+function showViewing() {
+  const room = people.size < capacity;
+  $('say').hidden = viewing;
+  $('viewing').hidden = !viewing;
+  $('viewing-text').textContent = room ? '空きが出ました' : '満員のため、閲覧のみです';
+  $('enter').hidden = !room;
 }
 
 let audio = null; // 入室のボタンを押したときに作る（操作なしには音を出せない）
@@ -590,12 +601,20 @@ function chime() {
 const handlers = {
   hello: (m) => {
     myId = m.id;
-    if (!entered) orbit.yaw = LAYOUT.spawn.yaw + Math.PI; // 背中の側から、部屋の奥を見る
-    entered = true;
+    viewing = m.viewer;
+    capacity = m.capacity;
+    if (!entered && !viewing) orbit.yaw = LAYOUT.spawn.yaw + Math.PI; // 背中の側から、部屋の奥を見る
+    entered = !viewing;
     setUsers(m.users);
     $('status').textContent = '';
   },
   users: (m) => setUsers(m.users),
+  viewing: () => { // 満員のところへ優先の人が来て、閲覧だけに回った
+    viewing = true;
+    entered = false;
+    goal = null;
+    showViewing();
+  },
   blocked: () => {
     $('status').textContent = '不適切な表現が含まれるため、送れませんでした';
     setTimeout(() => { $('status').textContent = ''; }, 4000);
@@ -633,6 +652,7 @@ function goOut(message) {
   ws = null;
   myId = null;
   entered = false;
+  viewing = false;
   setUsers([]);
   $('log').replaceChildren();
   $('panel').hidden = true;
@@ -644,25 +664,25 @@ function connect() {
   const url = new URL(`api/room/${room}`, location.href);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   url.searchParams.set('name', myName);
-  const last = me() && { seat: me().seat, x: me().x, z: me().z, yaw: me().yaw };
+  let last = me() && { seat: me().seat, x: me().x, z: me().z, yaw: me().yaw };
   ws = new WebSocket(url);
   ws.onopen = () => { retry = 1000; };
   ws.onmessage = (e) => {
     if (e.data === 'pong') return;
     const m = JSON.parse(e.data);
-    if (m.type === 'full' || m.type === 'kicked' || m.type === 'timeout' || m.type === 'badname') {
+    if (m.type === 'timeout' || m.type === 'badname') {
       ws.onclose = null; // つなぎ直さない
-      return goOut({ full: '満員です。席が空いてから入室してください', kicked: '満員のため、退室になりました',
-        timeout: '通信が途切れたため、退室になりました', badname: 'その名前は使えません' }[m.type]);
+      return goOut({ timeout: '通信が途切れたため、退室になりました', badname: 'その名前は使えません' }[m.type]);
     }
     handlers[m.type]?.(m);
     // つなぎ直したら、元の席か場所に戻る
-    if (m.type === 'hello' && last) {
+    if (m.type === 'hello' && last && !m.viewer) {
       if (last.seat !== null) send({ type: 'sit', seat: last.seat });
       else {
         Object.assign(me(), last);
         send({ type: 'move', ...last });
       }
+      last = null;
     }
   };
   ws.onclose = () => {
@@ -691,9 +711,10 @@ $('say').onsubmit = (e) => {
   if (text && send({ type: 'say', text })) $('text').value = '';
   $('text').focus();
 };
+$('enter').onclick = () => send({ type: 'enter' });
 $('leave').onclick = () => send({ type: 'stand' });
 // 生存確認。約 10 秒途絶えると、退室になる
-new Worker('ping.js?v=202701020032').onmessage = () => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); };
+new Worker('ping.js?v=202701020041').onmessage = () => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); };
 
 // ---- 始める ----
 $('join').hidden = true;

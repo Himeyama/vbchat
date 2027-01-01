@@ -16,7 +16,7 @@
 <meta property="og:image:alt" content="机と椅子、ベッドのあるワンルーム">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=202701020032">
+<link rel="stylesheet" href="style.css?v=202701020041">
 <script type="importmap">
 {
   "imports": {
@@ -39,6 +39,7 @@
 <h3>1. 公開の場であること</h3>
 <ul>
 <li>本サービスは、登録なしで誰でも利用できます。同じ部屋にいる人には、知らない人も含め、あなたの名前・発言・位置や動きが見えます。</li>
+<li>満員のときに来た人は、閲覧のみで参加します。閲覧のみの人も発言や部屋の様子を見られますが、画面に人物や名前は表示しません。</li>
 <li>見た人が、発言を記録したり広めたりすることは防げません。</li>
 <li>名前は本人確認をしていません。ほかの人が同じ名前を使うことがあります。</li>
 <li>氏名、住所、電話番号、メールアドレス、パスワードなど、他人に知られて困る情報は、書かないでください。</li>
@@ -66,7 +67,7 @@
 <h3>4. 発言の制限と退室</h3>
 <ul>
 <li>不適切な語を含む発言や名前は、自動で拒否することがあります。すべてを防げるわけではなく、誤って拒否することもあります。</li>
-<li>通信が途切れた場合は、退室になります。満員の場合は、滞在の長い人から退室になることがあります（運営者が定めた例外を除きます）。</li>
+<li>通信が途切れた場合は、退室になります。満員の場合は、滞在の長い人から閲覧のみに切り替わることがあります（運営者が定めた例外を除きます）。</li>
 <li>規約に反する利用があった場合、運営者は、予告なく発言の削除や利用の制限をすることがあります。</li>
 </ul>
 
@@ -79,7 +80,7 @@
 
 <h3>6. 規約の変更と準拠法</h3>
 <p>この規約は変更することがあります。変更後の規約は、この画面に掲載した時から適用します。この規約には日本法を適用します。</p>
-<p>制定日: 2026年12月30日</p>
+<p>制定日: 2026年12月30日<br>改定日: 2027年1月2日</p>
   </div>
   <label><input type="checkbox" required> 利用規約に同意する</label>
   <div class="enter">
@@ -93,8 +94,9 @@
     <input id="text" maxlength="140" placeholder="メッセージを入力して Enter" aria-label="メッセージ" autocomplete="off" enterkeyhint="send">
     <button>送る</button>
   </form>
+  <p id="viewing" hidden><span id="viewing-text" role="status"></span><button type="button" id="enter" hidden>入室する</button></p>
   <button type="button" id="leave" hidden>席を立つ</button>
 </section>
-<script type="module" src="app.js?v=202701020032"></script>
+<script type="module" src="app.js?v=202701020041"></script>
 </body>
 </html>
