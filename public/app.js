@@ -6,10 +6,10 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { Gait } from './gait.js?v=202612302150';
+import { Gait } from './gait.js?v=202701020032';
 
-const LIGHT_SCALE = 4; // scripts/build_room.py の SCALE と同じ
-// 席と歩けない所は、scripts/build_room.py が書き出す
+const LIGHT_SCALE = 4; // scripts/build_apartment.py の SCALE と同じ
+// 席と歩けない所。scripts/build_apartment.py の寸法に合わせて手で書く（範囲は [x0, x1, z0, z1]）
 const LAYOUT = await (await fetch('layout.json')).json();
 const SEATS = LAYOUT.seats;
 const $ = (id) => document.getElementById(id);
@@ -17,17 +17,21 @@ const el = (tag, className, text) => Object.assign(document.createElement(tag), 
 
 // ---- 画面 ----
 const people = new Map(); // 接続の id → 人
-let ws = null, myId = null, myName = '';
+let ws = null, myId = null, myName = '', entered = false;
 const me = () => people.get(myId);
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 2.1; // 陰影の絵に合わせた明るさ
+renderer.localClippingEnabled = true;
 const scene = new THREE.Scene();
+scene.background = new THREE.Color('#d9dee3');
 const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200) /* near が小さいと、遠くの重なった面がちらつく */;
-const HOME = new THREE.Vector3(SEATS[0].view[0], 0.88, SEATS[0].view[1] - 0.1); // 入店前に見る席
+const HOME = new THREE.Vector3(SEATS[0].view[0], 0.88, SEATS[0].view[1] - 0.1); // 入室前に見る席
 const target = HOME.clone();
 const orbit = { yaw: 0, pitch: 0.48, zoom: 1 };
+// 部屋を切り取る 6 面（x, y, z の下限と上限）。数が変わるとシェーダーを作り直すので、使わない面は遠くへ置く
+const cuts = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].map((n) => new THREE.Plane(new THREE.Vector3(...n), 100));
 const PITCH = [-0.45, 0.85]; // 下は目線より下から見上げる角度
 const zoomBy = (k) => {
   orbit.zoom = THREE.MathUtils.clamp(orbit.zoom * k, 0.35, 1.8);
@@ -39,15 +43,43 @@ function placeCamera() {
   const d = (me()?.seat === null ? 2.5 : Math.min(2.75 * Math.max(1, 1.15 / camera.aspect), 3.9)) * orbit.zoom;
   camera.fov = camera.aspect < 0.8 ? 62 : 45;
   const dir = new THREE.Vector3(Math.sin(orbit.yaw) * Math.cos(orbit.pitch), Math.sin(orbit.pitch), Math.cos(orbit.yaw) * Math.cos(orbit.pitch));
-  // 壁や天井の先へは、向きを変えずに距離を詰める（詰めきれない壁際では、ガラスの少し外へ出る）
-  const [x0, x1, z0, z1] = LAYOUT.bounds;
-  let reach = d;
-  for (const [axis, low, high] of [['x', x0, x1], ['y', 0.3, 2.6], ['z', z0, z1]]) {
-    if (Math.abs(dir[axis]) > 1e-3) reach = Math.min(reach, ((dir[axis] > 0 ? high : low) - target[axis]) / dir[axis]);
-  }
-  camera.position.copy(dir).multiplyScalar(Math.max(reach, Math.min(d, 1.2))).add(target);
+  // 床の下へは回らず、距離を詰める。壁や天井の外へは出て、手前をふさぐ面を切り取って見せる
+  const reach = dir.y < -1e-3 ? Math.min(d, (0.3 - target.y) / dir.y) : d;
+  camera.position.copy(dir).multiplyScalar(reach).add(target);
+  cutAway();
   camera.lookAt(target);
   camera.updateProjectionMatrix();
+}
+
+/** カメラと見ている所の間にある壁より手前を、描かないようにする */
+function cutAway() {
+  const inside = ([x0, x1, z0, z1]) => target.x > x0 && target.x < x1 && target.z > z0 && target.z < z1;
+  const inToilet = inside(LAYOUT.toilet);
+  const cell = inToilet ? LAYOUT.toilet : LAYOUT.room;
+  const limit = { x: [cell[0], cell[1]], y: [-1, 2.25], z: [cell[2], cell[3]] }; // 残す範囲
+  const from = target, to = camera.position;
+  for (const [x0, x1, z0, z1] of inToilet ? [] : LAYOUT.walls) {
+    // 視線が間仕切りに当たったら、当たった面から先も切る
+    let enter = 0, leave = 1, face = null;
+    for (const [axis, low, high] of [['x', x0, x1], ['z', z0, z1]]) {
+      const run = to[axis] - from[axis];
+      if (Math.abs(run) < 1e-6) {
+        if (from[axis] < low || from[axis] > high) leave = -1;
+        continue;
+      }
+      const [near, far] = [(low - from[axis]) / run, (high - from[axis]) / run].sort((a, b) => a - b);
+      if (near > enter) { enter = near; face = { axis, side: run > 0 ? 1 : 0, at: run > 0 ? low : high }; }
+      leave = Math.min(leave, far);
+    }
+    if (!face || enter >= leave) continue;
+    const pick = face.side ? Math.min : Math.max;
+    limit[face.axis][face.side] = pick(limit[face.axis][face.side], face.at + (face.side ? -0.02 : 0.02));
+  }
+  ['x', 'y', 'z'].forEach((axis, i) => {
+    const [low, high] = limit[axis];
+    cuts[i * 2].constant = to[axis] < low ? -low : 100;
+    cuts[i * 2 + 1].constant = to[axis] > high ? high : 100;
+  });
 }
 
 const target_ = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
@@ -119,208 +151,82 @@ function turnCamera(yaw, pitch) {
 }
 
 // ---- 部屋 ----
-const textures = new THREE.TextureLoader();
-function photo(name, repeat, color = false) {
-  const t = textures.load(`textures/${name}.jpg`);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.setScalar(repeat);
-  t.anisotropy = 8;
-  t.flipY = false;
-  if (color) t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
+const SHELL = ['wallpaper', 'ceiling', 'floor'];
+const GLOSSY = ['porcelain', 'washlet', 'device', 'ac_white', 'ac_eye', 'chair_white'];
 
-/** モケットの畝。色と法線を同じ形から描く（1 枚で 8 本、幅 0.28 m） */
-function ribs() {
-  const size = 256, color = document.createElement('canvas'), normal = document.createElement('canvas');
-  color.width = color.height = normal.width = normal.height = size;
-  const c = color.getContext('2d'), n = normal.getContext('2d');
-  const ci = c.createImageData(size, size), ni = n.createImageData(size, size);
-  let seed = 1;
-  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const t = (x % 32) / 32, ridge = Math.sin(t * Math.PI), pile = random();
-      const k = (0.55 + 0.45 * Math.sqrt(ridge)) * (0.82 + 0.36 * pile);
-      const slope = -Math.cos(t * Math.PI) * 0.6 + (pile - 0.5) * 0.35;
-      const i = (y * size + x) * 4, len = Math.hypot(slope, 1);
-      ci.data.set([112 * k, 13 * k, 30 * k, 255], i);
-      ni.data.set([127.5 + (127.5 * slope) / len, 127.5 + (random() - 0.5) * 50, 127.5 + 127.5 / len, 255], i);
-    }
-  }
-  c.putImageData(ci, 0, 0);
-  n.putImageData(ni, 0, 0);
-  return [color, normal].map((canvas, i) => {
-    const t = new THREE.CanvasTexture(canvas);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.setScalar(1 / 0.28);
-    t.anisotropy = 8;
-    if (!i) t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  });
-}
-
-/** 焼いた陰影を持つ面は、灯りと環境からは照り（反射）だけを受ける */
+/** 陰影は焼いた絵だけで決める。人を照らす灯りは受けず、つやのある物の映り込みだけを足す */
 function bakedOnly(material) {
   material.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <lights_fragment_maps>',
-        THREE.ShaderChunk.lights_fragment_maps.replace('iblIrradiance += getIBLIrradiance( geometryNormal );', ''))
-      .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directDiffuse = vec3( 0.0 );');
+      .replace('#include <lights_fragment_maps>', `irradiance = vec3( 0.0 );\n${
+        THREE.ShaderChunk.lights_fragment_maps.replace('iblIrradiance += getIBLIrradiance( geometryNormal );', '')}`)
+      .replace('#include <lights_fragment_end>',
+        '#include <lights_fragment_end>\nreflectedLight.directDiffuse = vec3( 0.0 );\nreflectedLight.directSpecular = vec3( 0.0 );');
   };
-  return material;
 }
 
-function materials(lightMap) {
-  const [ribColor, ribNormal] = ribs();
-  const make = (options, Type = THREE.MeshStandardMaterial) =>
-    bakedOnly(new Type({ lightMap, lightMapIntensity: Math.PI * LIGHT_SCALE, ...options }));
-  const wood = (name, repeat, options = {}) => ({
-    map: photo(`${name}_diff`, repeat, true), normalMap: photo(`${name}_nor`, repeat),
-    roughnessMap: photo(`${name}_rough`, repeat), ...options,
-  });
-  // ニス塗り: 木の上に透明な層を重ねる
-  const varnish = { clearcoat: 1, clearcoatRoughness: 0.16, envMapIntensity: 0.5, normalScale: new THREE.Vector2(0.3, 0.3) };
-  const glow = (color, k) => new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(k), side: THREE.DoubleSide });
-  return {
-    floor: make({ ...wood('dark_wooden_planks', 0.55, { roughness: 0.45, color: '#9a8070' }) }),
-    hinoki: make({ ...wood('hinoki_planks', 0.8, { roughness: 0.45, color: '#f0bc80', ...varnish }) }, THREE.MeshPhysicalMaterial),
-    ceiling: make(wood('hinoki_planks', 0.45, { roughness: 0.7, color: '#c89466' })),
-    beam: make(wood('dark_wood', 0.8, { roughness: 0.6, color: '#8a6a58' })),
-    brick: make(wood('brick_wall_13', 0.7)),
-    plaster: make(wood('white_plaster_02', 0.5, { color: '#fff0d6' })),
-    moquette: make({ map: ribColor, normalMap: ribNormal, roughness: 0.95, sheen: 1, sheenRoughness: 0.45,
-      sheenColor: new THREE.Color('#c23a52'), envMapIntensity: 0.25 }, THREE.MeshPhysicalMaterial),
-    plinth: make({ color: '#1c1815', roughness: 0.5 }),
-    brass: make({ color: '#c99a45', metalness: 0.9, roughness: 0.25, envMapIntensity: 2 }),
-    leaf: make({ color: '#4f7a2c', roughness: 0.6, side: THREE.DoubleSide }),
-    ceramic: make({ color: '#f1f2f0', roughness: 0.12, envMapIntensity: 0.6 }),
-    coffee: make({ color: '#2a1206', roughness: 0.05 }),
-    glow_shade: glow('#ffd08a', 2.2),
-  };
+/** 照明の乳白のカバー。下を向いた面ほど明るい */
+function lampCover(geometry) {
+  const normal = geometry.attributes.normal;
+  const glow = new Float32Array(normal.count * 3);
+  for (let i = 0; i < normal.count; i++) {
+    const k = 0.75 + 2.6 * Math.max(0, -normal.getY(i)) ** 3;
+    glow.set([k, k * 0.95, k * 0.87], i * 3);
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(glow, 3));
+  return new THREE.MeshBasicMaterial({ vertexColors: true, clippingPlanes: cuts });
 }
 
 async function loadRoom() {
-  const loader = new GLTFLoader();
-  const [gltf, lightMap] = await Promise.all([loader.loadAsync('room.glb'), textures.loadAsync('textures/light.webp')]);
-  lightMap.flipY = false;
-  lightMap.channel = 1;
-  lightMap.colorSpace = THREE.SRGBColorSpace;
-  const table = materials(lightMap);
+  const textures = new THREE.TextureLoader();
+  const [gltf, ...lightMaps] = await Promise.all([new GLTFLoader().loadAsync('apartment.glb'),
+    ...['room', 'things'].map((name) => textures.loadAsync(`textures/apartment_light_${name}.webp`))]);
+  for (const map of lightMaps) {
+    map.flipY = false;
+    map.channel = 1;
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = 4;
+  }
+  const shiny = new Set();
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
-    const name = o.material.name;
-    if (name === 'glow_window') o.visible = false; // 焼くときの光だけに使う
-    else if (name.startsWith('cup_')) cupParts.push(new THREE.Mesh(o.geometry, cupMaterials[name]));
-    else o.material = table[name] ?? o.material;
+    const m = o.material;
+    if (m.name.startsWith('glow_')) {
+      o.material = lampCover(o.geometry);
+      return;
+    }
+    const shell = SHELL.includes(m.name);
+    m.lightMap = lightMaps[shell ? 0 : 1];
+    m.lightMapIntensity = Math.PI * LIGHT_SCALE;
+    m.side = shell ? THREE.FrontSide : THREE.DoubleSide;
+    m.clippingPlanes = cuts;
+    if (m.map) m.map.anisotropy = 8;
+    bakedOnly(m);
+    if (m.metalness > 0.5 || GLOSSY.includes(m.name)) shiny.add(m);
   });
-  gltf.scene.children.filter((o) => o.name.startsWith('cup_')).forEach((o) => o.removeFromParent());
   scene.add(gltf.scene);
 
-  // ガラスの外は、日差しと影を焼いた日本の街（scripts/build_street.py）。遠くは空気でかすませる
-  const [street, cityLight, sky, carPaint, groundLight, signPaint, logoPaint] = await Promise.all([
-    new GLTFLoader().loadAsync('city.glb'), textures.loadAsync('textures/city.webp'), textures.loadAsync('textures/sky.jpg'), textures.loadAsync('textures/cars.jpg'), textures.loadAsync('textures/ground.webp'), textures.loadAsync('textures/signs.png'), textures.loadAsync('textures/logos.webp'),
-  ]);
-  cityLight.flipY = false;
-  cityLight.channel = 0;
-  cityLight.colorSpace = THREE.SRGBColorSpace;
-  cityLight.anisotropy = 8;
-  const baked = new THREE.MeshBasicMaterial({ map: cityLight, toneMapped: false });
-  carPaint.flipY = false;
-  carPaint.colorSpace = THREE.SRGBColorSpace;
-  for (const t of [groundLight, signPaint, logoPaint]) {
-    t.flipY = false;
-    t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = 8;
-  }
-  // 車と電線の明るさは、頂点の色に焼いてある
-  const painted = { ground: new THREE.MeshBasicMaterial({ map: groundLight, toneMapped: false }),
-    signs: new THREE.MeshBasicMaterial({ map: signPaint, vertexColors: true, toneMapped: false, side: THREE.DoubleSide }),
-    logos: new THREE.MeshBasicMaterial({ map: logoPaint, vertexColors: true, toneMapped: false }),
-    cars: new THREE.MeshBasicMaterial({ map: carPaint, vertexColors: true, toneMapped: false }),
-    wires: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }) };
-  street.scene.traverse((o) => { if (o.isMesh) o.material = painted[o.name] ?? baked; });
-  scene.add(street.scene);
-  sky.mapping = THREE.EquirectangularReflectionMapping;
-  sky.colorSpace = THREE.SRGBColorSpace;
-  scene.background = sky;
-  scene.fog = new THREE.Fog('#c9d8e6', 35, 170);
-}
-
-// ---- 窓ガラス ----
-/** 斜めに流れる、うっすらした光の筋 */
-function streaks() {
-  const canvas = Object.assign(document.createElement('canvas'), { width: 512, height: 512 });
-  const c = canvas.getContext('2d');
-  c.fillStyle = '#000';
-  c.fillRect(0, 0, 512, 512);
-  for (const [at, width, light] of [[60, 70, 0.55], [150, 18, 0.8], [330, 120, 0.3], [430, 10, 0.6]]) {
-    for (const shift of [-512, 0, 512]) { // くり返してもつながるように
-      const g = c.createLinearGradient(at + shift, 0, at + shift + width, width * 0.5);
-      g.addColorStop(0, '#0000');
-      g.addColorStop(0.5, `rgba(255,255,255,${light})`);
-      g.addColorStop(1, '#0000');
-      c.fillStyle = g;
-      c.beginPath();
-      c.moveTo(at + shift, 0);
-      c.lineTo(at + shift + width, 0);
-      c.lineTo(at + shift + width - 256, 512);
-      c.lineTo(at + shift - 256, 512);
-      c.fill();
-    }
-  }
-  const t = new THREE.CanvasTexture(canvas);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
-/** 店の外周に、色味・映り込み・光の筋を重ねたガラスを張る */
-function addGlass() {
-  const tint = new THREE.MeshBasicMaterial({ color: '#7fb3ad', transparent: true, opacity: 0.08, depthWrite: false });
-  // 黒い鏡を足し合わせると、映り込みだけが乗る（斜めから見るほど強い）
-  const mirror = new THREE.MeshPhysicalMaterial({ color: '#000', roughness: 0.03, ior: 2, envMapIntensity: 0.25,
-    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
-  const shine = new THREE.MeshBasicMaterial({ map: streaks(), transparent: true, opacity: 0.05,
-    blending: THREE.AdditiveBlending, depthWrite: false });
-  // [幅, x, z, 室内を向く角度]。scripts/build_room.py の壁の位置に合わせる
-  for (const [width, x, z, angle] of [[13.2, 0, -7.7, 0], [13.2, 0, 3, Math.PI], [10.7, -6.6, -2.35, Math.PI / 2], [10.7, 6.6, -2.35, -Math.PI / 2]]) {
-    for (const material of [tint, mirror, shine]) {
-      const geometry = new THREE.PlaneGeometry(width, 3);
-      const uv = geometry.attributes.uv;
-      for (let i = 0; i < uv.count; i++) uv.setX(i, (uv.getX(i) * width) / 3);
-      const pane = new THREE.Mesh(geometry, material);
-      pane.position.set(x, 1.5, z);
-      pane.rotation.y = angle;
-      scene.add(pane);
-    }
+  // つやのある物には、その場所から見た景色を映す。トイレの物はトイレの中から見る
+  const planes = cuts.map((plane) => plane.constant);
+  for (const plane of cuts) plane.constant = 100;
+  const shot = (...at) => {
+    const cube = new THREE.CubeCamera(0.05, 20, new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType }));
+    cube.position.set(...at);
+    cube.update(renderer, scene);
+    return cube.renderTarget.texture;
+  };
+  const room = shot(3.2, 1.5, 1.7), toilet = shot(1.72, 1.35, 1.0);
+  cuts.forEach((plane, i) => { plane.constant = planes[i]; });
+  for (const m of shiny) {
+    m.envMap = ['porcelain', 'washlet', 'chrome'].includes(m.name) ? toilet : room;
+    m.needsUpdate = true;
   }
 }
 
-// 人のいる席に置くカップ
-const cupParts = [];
-const cupMaterials = {
-  cup_ceramic: new THREE.MeshStandardMaterial({ color: '#d9dbd8', roughness: 0.15, envMapIntensity: 0.5 }),
-  cup_coffee: new THREE.MeshStandardMaterial({ color: '#2a1206', roughness: 0.08, envMapIntensity: 0.4 }),
-};
-function newCup() {
-  const cup = new THREE.Group();
-  cup.add(...cupParts.map((part) => part.clone()));
-  cup.visible = false;
-  scene.add(cup);
-  return cup;
-}
-
-// 吊り下げ灯。焼いた面には照りだけ、人には全体が当たる。見ている所の近くへ動かして使う
-const lamps = [[0, -0.25, 2.2], [-3.4, -0.25, 1], [3.4, -0.25, 1]].map(([x, z, power]) => {
-  const lamp = new THREE.PointLight('#ffc78a', power, 0, 2);
-  lamp.userData.offset = new THREE.Vector3(x, 1.82, z);
-  scene.add(lamp);
-  return lamp;
-});
-const front = new THREE.DirectionalLight('#ffe6c8', 0.6);
-front.position.set(0.5, 2, 3);
-scene.add(front, new THREE.HemisphereLight('#ffe8cc', '#4a2a1a', 0.9));
+// 人だけを照らす灯り（部屋の明るさは焼いてある）
+const front = new THREE.DirectionalLight('#fff0dc', 0.4);
+front.position.set(1.5, 2, 2);
+scene.add(front, new THREE.HemisphereLight('#fff4e6', '#8a7060', 0.42));
 
 // ---- 人 ----
 const RADIUS = 0.16;
@@ -360,7 +266,7 @@ function newPerson(user) {
   const p = {
     id: user.id, name: user.name, small: user.small, seat: user.seat, x: user.x, z: user.z, yaw: user.yaw,
     root, tag, tops: [], meshes: [], model: null, bones: [], phase: 0, bubbles: [],
-    head: new THREE.Vector3(user.x, 1.6, user.z), cup: newCup(),
+    head: new THREE.Vector3(user.x, 1.6, user.z),
   };
   root.position.set(p.x, 0, p.z);
   template.then(({ vrm, names, hips }) => {
@@ -388,7 +294,7 @@ function newPerson(user) {
 }
 
 function removePerson(p) {
-  scene.remove(p.root, p.cup);
+  scene.remove(p.root);
   for (const { m } of p.tops) m.dispose();
   p.tag.remove();
   people.delete(p.id);
@@ -396,7 +302,7 @@ function removePerson(p) {
 
 /**
  * 上着を、ランダムな淡い色にする。
- * 色は接続ごとに振られる id から決めるので、入店のたびに変わり、どの画面でも同じに見える。
+ * 色は接続ごとに振られる id から決めるので、入室のたびに変わり、どの画面でも同じに見える。
  */
 function dress(p) {
   let hash = 2166136261;
@@ -548,11 +454,10 @@ function follow(dt) {
   target.lerp(goalTarget, Math.min(1, dt * 6));
   if (!standing) orbit.yaw = THREE.MathUtils.lerp(orbit.yaw, THREE.MathUtils.clamp(Math.atan2(Math.sin(orbit.yaw), Math.cos(orbit.yaw)), -1.2, 1.2), Math.min(1, dt * 6));
   placeCamera();
-  for (const lamp of lamps) lamp.position.copy(lamp.userData.offset).add(new THREE.Vector3(target.x, 0, target.z));
 }
 
 // ---- 頭の上の名札と吹き出し ----
-const sit = el('div', 'tag'), sitButton = el('button', 'sit', 'ここに座る');
+const sit = el('div', 'tag'), sitButton = el('button', 'sit', '');
 let nearest = 0;
 sitButton.type = 'button';
 sitButton.onclick = () => { goal = null; send({ type: 'sit', seat: nearest }); };
@@ -596,7 +501,9 @@ function placeTags() {
     const d = Math.hypot(seat.x - mine.x, seat.z - mine.z);
     if (!taken.has(i) && d < best) { best = d; nearest = i; }
   });
-  if (best < Infinity) place(sit, new THREE.Vector3(SEATS[nearest].x, 1.05, SEATS[nearest].z), 0);
+  if (best === Infinity) return;
+  sitButton.textContent = `${SEATS[nearest].name}に座る`;
+  place(sit, new THREE.Vector3(SEATS[nearest].x, 1.05, SEATS[nearest].z), 0);
 }
 
 // ---- 通信 ----
@@ -645,18 +552,12 @@ function setUsers(list) {
     // 自分の位置は、歩いている手元の値を使う。席を立った直後だけ受け取る
     if (user.id !== myId || p.seat !== user.seat) Object.assign(p, { seat: user.seat, x: user.x, z: user.z, yaw: user.yaw });
     p.small = user.small;
-    p.cup.visible = p.seat !== null;
-    if (p.cup.visible) {
-      const seat = SEATS[p.seat];
-      p.cup.position.fromArray(seat.cup);
-      p.cup.rotation.y = seat.handle > 0 ? 0 : Math.PI;
-    }
     renderTag(p);
   }
   $('leave').hidden = me()?.seat == null;
 }
 
-let audio = null; // 入店のボタンを押したときに作る（操作なしには音を出せない）
+let audio = null; // 入室のボタンを押したときに作る（操作なしには音を出せない）
 
 /** 発言が届いた合図。高い音を 2 つ、短く続ける。 */
 // スマホは、画面を押した処理の中で一度鳴らさないと、あとから来る音が出ない
@@ -689,6 +590,8 @@ function chime() {
 const handlers = {
   hello: (m) => {
     myId = m.id;
+    if (!entered) orbit.yaw = LAYOUT.spawn.yaw + Math.PI; // 背中の側から、部屋の奥を見る
+    entered = true;
     setUsers(m.users);
     $('status').textContent = '';
   },
@@ -725,10 +628,11 @@ const handlers = {
 const room = (new URLSearchParams(location.search).get('room') ?? 'main').replace(/[^\w-]/g, '').slice(0, 32) || 'main';
 let retry = 1000;
 
-/** 入店前の画面に戻す */
+/** 入室前の画面に戻す */
 function goOut(message) {
   ws = null;
   myId = null;
+  entered = false;
   setUsers([]);
   $('log').replaceChildren();
   $('panel').hidden = true;
@@ -748,8 +652,8 @@ function connect() {
     const m = JSON.parse(e.data);
     if (m.type === 'full' || m.type === 'kicked' || m.type === 'timeout' || m.type === 'badname') {
       ws.onclose = null; // つなぎ直さない
-      return goOut({ full: '満員です。席が空いてから入店してください', kicked: '満員のため、退店になりました',
-        timeout: '通信が途切れたため、退店になりました', badname: 'その名前は使えません' }[m.type]);
+      return goOut({ full: '満員です。席が空いてから入室してください', kicked: '満員のため、退室になりました',
+        timeout: '通信が途切れたため、退室になりました', badname: 'その名前は使えません' }[m.type]);
     }
     handlers[m.type]?.(m);
     // つなぎ直したら、元の席か場所に戻る
@@ -788,24 +692,12 @@ $('say').onsubmit = (e) => {
   $('text').focus();
 };
 $('leave').onclick = () => send({ type: 'stand' });
-// 生存確認。約 10 秒途絶えると、退店になる
-new Worker('ping.js?v=202612302150').onmessage = () => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); };
+// 生存確認。約 10 秒途絶えると、退室になる
+new Worker('ping.js?v=202701020032').onmessage = () => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); };
 
 // ---- 始める ----
 $('join').hidden = true;
 const [, sample] = await Promise.all([loadRoom(), template]);
-// テーブルや金具に映り込む景色を、部屋そのものから作る
-await new Promise((done) => {
-  THREE.DefaultLoadingManager.onLoad = done;
-  setTimeout(done, 4000);
-});
-const pmrem = new THREE.PMREMGenerator(renderer);
-scene.position.set(-HOME.x, -1.2, -HOME.z); // 映り込みは、机の上の高さから見る
-scene.updateMatrixWorld(true);
-scene.environment = pmrem.fromScene(scene, 0, 0.1, 90).texture;
-scene.position.set(0, 0, 0);
-pmrem.dispose();
-addGlass(); // 映り込みを作った後に張る
 $('join').hidden = false;
 $('status').textContent = '';
 

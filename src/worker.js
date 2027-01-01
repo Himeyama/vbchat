@@ -4,11 +4,12 @@ import layout from '../public/layout.json';
 import { isBlocked } from './filter.js';
 
 const SEATS = layout.seats.length;
-const MAX_PEOPLE = SEATS; // 定員は席の数（60）
-const TIMEOUT = 10000; // 画面からの生存確認がこの間なければ、退店とみなす
+const MAX_PEOPLE = SEATS; // 定員は席の数（4）
+const TIMEOUT = 10000; // 画面からの生存確認がこの間なければ、退室とみなす
 const CHECK = 5000; // 確かめる間隔
 const KEEP = 500; // 部屋ごとに残す発言の数
 const VIP = 'ひかり'; // 満員でも入れて、追い出されない名前
+const between = ([low, high]) => low + Math.random() * (high - low);
 // 改行や制御文字、文字の向きを変える符号を除く
 const clean = (value, max) =>
   [...String(value ?? '').replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, ' ').trim()].slice(0, max).join('');
@@ -33,7 +34,7 @@ export class Room extends DurableObject {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
-  /** 通信の途絶えた人を退店させる */
+  /** 通信の途絶えた人を退室させる */
   sweep() {
     const limit = Date.now() - TIMEOUT;
     let left = false;
@@ -79,7 +80,7 @@ export class Room extends DurableObject {
       id: crypto.randomUUID(), name, room, seat: null, small: false, last: 0, joined: Date.now(),
       // 発言と一緒に残す接続元。ほかの利用者には送らない（users() に含めない）
       ip: request.headers.get('CF-Connecting-IP') ?? '', ua: clean(request.headers.get('User-Agent'), 256),
-      x: Math.random() * 3 - 1.5, z: 1.4 + Math.random() * 0.8, yaw: Math.PI, // 手前の通路に、奥を向いて立つ
+      x: between(layout.spawn.x), z: between(layout.spawn.z), yaw: layout.spawn.yaw, // 玄関に、部屋の奥を向いて立つ
     };
     server.serializeAttachment(user);
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + CHECK);
@@ -120,7 +121,7 @@ export class Room extends DurableObject {
     if (typeof raw !== 'string' || raw.length > 2000) return;
     let message;
     try { message = JSON.parse(raw); } catch { return; }
-    if (ws.readyState !== WebSocket.READY_STATE_OPEN) return; // 退店させた相手の発言は受けない
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) return; // 退室させた相手の発言は受けない
     const user = ws.deserializeAttachment();
 
     if (message?.type === 'sit') {
